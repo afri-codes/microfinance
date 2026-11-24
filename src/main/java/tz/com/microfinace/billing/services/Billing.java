@@ -1,0 +1,386 @@
+package tz.com.microfinace.billing.services;
+
+import afriUtils.enums.ResponseEnum;
+import afriUtils.responses.AfriException;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tz.com.microfinace.auth.entities.AccessChangeRequest;
+import tz.com.microfinace.auth.services.AuthContext;
+import tz.com.microfinace.billing.entities.SubscriptionInvoice;
+import tz.com.microfinace.billing.entities.TenantBilling;
+import tz.com.microfinace.billing.entities.UsageRecord;
+import tz.com.microfinace.billing.repositories.SubscriptionInvoiceRepository;
+import tz.com.microfinace.billing.repositories.TenantBillingRepository;
+import tz.com.microfinace.billing.repositories.UsageRecordRepository;
+import tz.com.microfinace.common.DocumentNumbers;
+import tz.com.microfinace.common.PlanAllowance;
+import tz.com.microfinace.common.SystemUserTypes;
+import tz.com.microfinace.tenant.services.TenantLifecycleEvent;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Subscription billing (BP-02, FR-TEN-02). Plan limits are enforced where things are added (clients, active loans,
+ * operating branches, staff users, SMS a month, file storage). A new institution gets a trial when it is activated;
+ * platform staff convert it once it signs up. Each month's usage is metered and, for converted institutions, invoiced
+ * at the plan's price, due in {@code billing.payment-days}. An institution whose trial ended unconverted, or with an
+ * invoice unpaid past its grace days, becomes read-only: its staff can look but not change anything (customers keep
+ * paying in) until it converts or pays.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class Billing implements PlanAllowance {
+    static final Set<SubscriptionInvoice.Status> OPEN = EnumSet.of(SubscriptionInvoice.Status.ISSUED, SubscriptionInvoice.Status.VOID_REQUESTED);
+
+    private final TenantBillingRepository billingRepository;
+    private final UsageRecordRepository usageRepository;
+    private final SubscriptionInvoiceRepository invoiceRepository;
+    @PersistenceContext
+    private EntityManager entityManager;
+    @Value("${billing.trial-days:30}")
+    private int trialDays = 30;
+    @Value("${billing.payment-days:14}")
+    private int paymentDays = 14;
+    /** Standing per tenant, cached briefly: every staff write asks. */
+    private final Map<UUID, Cached> standingCache = new ConcurrentHashMap<>();
+
+    public enum State { TRIAL, ACTIVE, GRACE, READ_ONLY }
+
+    public record Standing(State state, String reason, LocalDate trialEndsOn, List<SubscriptionInvoice> overdue) {
+        public boolean readOnly() {
+            return state == State.READ_ONLY;
+        }
+    }
+
+    record Cached(Standing standing, long at) {
+    }
+
+    public record Plan(String code, String name, BigDecimal price, String currency, Map<Resource, Integer> limits) {
+    }
+
+    public record Usage(Map<Resource, Long> used, Map<Resource, Integer> limits) {
+    }
+
+    public record Payment(LocalDate paidOn, String reference) {
+    }
+
+    // ---------------------------------------------------------------- limits
+
+    @Override
+    @Transactional(readOnly = true)
+    public void requireRoom(UUID tenantId, Resource resource, long adding) {
+        if (tenantId == null) return;
+        Integer limit = plan(tenantId).limits().get(resource);
+        if (limit == null) return;
+        long used = count(tenantId, resource);
+        if (used + adding > limit) {
+            throw new AfriException("The subscription plan allows " + limit + " " + label(resource) + " and " + used + " are in use; ask the platform to move you to a larger plan",
+                    ResponseEnum.VALIDATION_ERROR);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean hasRoom(UUID tenantId, Resource resource, long adding) {
+        if (tenantId == null) return true;
+        Integer limit = plan(tenantId).limits().get(resource);
+        return limit == null || count(tenantId, resource) + adding <= limit;
+    }
+
+    @Transactional(readOnly = true)
+    public Usage usage(UUID tenantId) {
+        Map<Resource, Long> used = new EnumMap<>(Resource.class);
+        for (Resource r : Resource.values()) used.put(r, count(tenantId, r));
+        return new Usage(used, plan(tenantId).limits());
+    }
+
+    long count(UUID tenantId, Resource r) {
+        LocalDateTime monthStart = YearMonth.now().atDay(1).atStartOfDay();
+        Number n = switch (r) {
+            case CLIENTS -> entityManager.createQuery("select count(c) from Customer c where c.tenantId = :t and c.status <> tz.com.microfinace.customer.entities.CustomerStatus.CLOSED", Long.class)
+                    .setParameter("t", tenantId).getSingleResult();
+            case ACTIVE_LOANS -> entityManager.createQuery("select count(l) from Loan l where l.tenantId = :t and l.status = tz.com.microfinace.loans.entities.LoanStatus.ACTIVE", Long.class)
+                    .setParameter("t", tenantId).getSingleResult();
+            case BRANCHES -> entityManager.createQuery("select count(o) from OrgUnit o where o.tenantId = :t and o.status = tz.com.microfinace.fieldOps.entities.OrgUnitStatus.ACTIVE"
+                    + " and o.type in (tz.com.microfinace.fieldOps.entities.OrgUnitType.BRANCH, tz.com.microfinace.fieldOps.entities.OrgUnitType.SERVICE_CENTRE)", Long.class)
+                    .setParameter("t", tenantId).getSingleResult();
+            case USERS -> entityManager.createQuery("select count(u) from User u where u.tenantId = :t and u.deletedAt is null and u.type in :types", Long.class)
+                    .setParameter("t", tenantId).setParameter("types", SystemUserTypes.STAFF).getSingleResult();
+            case SMS_PER_MONTH -> entityManager.createQuery("select count(m) from NotificationMessage m where m.tenantId = :t and m.channel = 'SMS'"
+                    + " and m.status = tz.com.microfinace.notification.entities.MessageStatus.QUEUED and m.createdAt >= :from", Long.class)
+                    .setParameter("t", tenantId).setParameter("from", monthStart).getSingleResult();
+            case STORAGE_MB -> {
+                Number kb = entityManager.createQuery("select coalesce(sum(u.kbSize), 0) from Upload u where u.tenantId = :t", Number.class).setParameter("t", tenantId).getSingleResult();
+                yield (kb == null ? 0 : kb.longValue() + 1023) / 1024;
+            }
+        };
+        return n == null ? 0 : n.longValue();
+    }
+
+    Plan plan(UUID tenantId) {
+        Object[] p = entityManager.createQuery("select p.code, p.name, p.price, p.currency, p.maxClients, p.maxLoans, p.maxBranches, p.maxUsers, p.maxSmsPerMonth, p.maxStorageMb"
+                        + " from Tenant t join t.plan p where t.id = :t", Object[].class).setParameter("t", tenantId).getResultList().stream().findFirst()
+                .orElseThrow(() -> new AfriException("Institution not found", ResponseEnum.NOT_FOUND));
+        Map<Resource, Integer> limits = new EnumMap<>(Resource.class);
+        Resource[] order = {Resource.CLIENTS, Resource.ACTIVE_LOANS, Resource.BRANCHES, Resource.USERS, Resource.SMS_PER_MONTH, Resource.STORAGE_MB};
+        for (int i = 0; i < order.length; i++) if (p[4 + i] != null) limits.put(order[i], (Integer) p[4 + i]);
+        return new Plan((String) p[0], (String) p[1], (BigDecimal) p[2], (String) p[3], limits);
+    }
+
+    private static String label(Resource r) {
+        return switch (r) {
+            case CLIENTS -> "clients";
+            case ACTIVE_LOANS -> "active loans";
+            case BRANCHES -> "branches";
+            case USERS -> "staff users";
+            case SMS_PER_MONTH -> "SMS this month";
+            case STORAGE_MB -> "MB of files";
+        };
+    }
+
+    // ---------------------------------------------------------------- trial and standing
+
+    /** An activated institution starts its trial (one already on record keeps its standing, e.g. when reactivated). */
+    @EventListener
+    @Transactional
+    public void on(TenantLifecycleEvent e) {
+        if (e.type() != TenantLifecycleEvent.Type.ACTIVATED || billingRepository.findByTenantId(e.tenantId()).isPresent()) return;
+        TenantBilling b = new TenantBilling();
+        b.setTenantId(e.tenantId());
+        b.setTrialEndsOn(LocalDate.now().plusDays(trialDays));
+        b.setBillingEmail(e.contactEmail());
+        b.setCreatedBy(e.actorId());
+        billingRepository.save(b);
+        standingCache.remove(e.tenantId());
+        log.info("BILLING: {} on trial until {}", e.tenantCode(), b.getTrialEndsOn());
+    }
+
+    @Transactional(readOnly = true)
+    public Standing standing(UUID tenantId) {
+        Cached c = standingCache.get(tenantId);
+        if (c != null && System.currentTimeMillis() - c.at() < 60_000) return c.standing();
+        Standing s = computeStanding(tenantId, LocalDate.now());
+        standingCache.put(tenantId, new Cached(s, System.currentTimeMillis()));
+        return s;
+    }
+
+    Standing computeStanding(UUID tenantId, LocalDate today) {
+        Optional<TenantBilling> billing = billingRepository.findByTenantId(tenantId);
+        int grace = billing.map(TenantBilling::getGraceDays).orElse(14);
+        if (billing.isPresent() && !Boolean.TRUE.equals(billing.get().getConverted())) {
+            LocalDate end = billing.get().getTrialEndsOn();
+            if (end != null && today.isAfter(end)) return new Standing(State.READ_ONLY, "The trial ended on " + end + "; sign up to continue", end, List.of());
+            return new Standing(State.TRIAL, end == null ? "On trial" : "On trial until " + end, end, List.of());
+        }
+        List<SubscriptionInvoice> overdue = invoiceRepository.findByTenantIdAndStatusIn(tenantId, OPEN).stream()
+                .filter(i -> today.isAfter(i.getDueOn())).sorted(Comparator.comparing(SubscriptionInvoice::getDueOn)).toList();
+        if (overdue.isEmpty()) return new Standing(State.ACTIVE, null, null, List.of());
+        SubscriptionInvoice oldest = overdue.get(0);
+        if (today.isAfter(oldest.getDueOn().plusDays(grace))) {
+            return new Standing(State.READ_ONLY, "Invoice " + oldest.getInvoiceNo() + " was due on " + oldest.getDueOn() + " and is unpaid", null, overdue);
+        }
+        return new Standing(State.GRACE, "Invoice " + oldest.getInvoiceNo() + " is overdue; the account becomes read-only after " + oldest.getDueOn().plusDays(grace), null, overdue);
+    }
+
+    @Transactional
+    public TenantBilling convert(UUID tenantId, AuthContext ctx) {
+        requirePlatform(ctx);
+        TenantBilling b = billing(tenantId);
+        if (Boolean.TRUE.equals(b.getConverted())) throw new AfriException("The institution is already subscribed", ResponseEnum.VALIDATION_ERROR);
+        b.setConverted(true);
+        b.setConvertedAt(LocalDateTime.now());
+        b.setConvertedBy(ctx.userId());
+        standingCache.remove(tenantId);
+        return billingRepository.save(b);
+    }
+
+    @Transactional
+    public TenantBilling terms(UUID tenantId, LocalDate trialEndsOn, Integer graceDays, String billingEmail, AuthContext ctx) {
+        requirePlatform(ctx);
+        TenantBilling b = billing(tenantId);
+        if (trialEndsOn != null) {
+            if (Boolean.TRUE.equals(b.getConverted())) throw new AfriException("The institution is subscribed; it has no trial", ResponseEnum.VALIDATION_ERROR);
+            b.setTrialEndsOn(trialEndsOn);
+        }
+        if (graceDays != null) {
+            if (graceDays < 0 || graceDays > 90) throw new AfriException("Grace is 0 to 90 days", ResponseEnum.VALIDATION_ERROR);
+            b.setGraceDays(graceDays);
+        }
+        if (billingEmail != null) b.setBillingEmail(billingEmail.isBlank() ? null : billingEmail.trim());
+        standingCache.remove(tenantId);
+        return billingRepository.save(b);
+    }
+
+    // ---------------------------------------------------------------- metering and invoices
+
+    /** On the 1st: last month's usage for every active institution, and its invoice when it is subscribed. */
+    @Scheduled(cron = "${billing.invoice-cron:0 0 4 1 * *}")
+    public void monthly() {
+        String period = YearMonth.now().minusMonths(1).toString();
+        for (UUID tenantId : activeTenants()) {
+            try {
+                close(tenantId, period, null);
+            } catch (Exception e) {
+                log.error("BILLING: month {} of {} failed: {}", period, tenantId, e.getMessage());
+            }
+        }
+    }
+
+    /** Platform staff run a month by hand (a missed run, a new institution). Already-invoiced months are left alone. */
+    @Transactional
+    public List<SubscriptionInvoice> run(String period, AuthContext ctx) {
+        requirePlatform(ctx);
+        YearMonth m = parse(period);
+        if (!m.isBefore(YearMonth.now())) throw new AfriException("A month is billed once it has ended", ResponseEnum.VALIDATION_ERROR);
+        List<SubscriptionInvoice> out = new ArrayList<>();
+        for (UUID tenantId : activeTenants()) close(tenantId, m.toString(), ctx.userId()).ifPresent(out::add);
+        return out;
+    }
+
+    @Transactional
+    public Optional<SubscriptionInvoice> close(UUID tenantId, String period, UUID actorId) {
+        Plan plan = plan(tenantId);
+        UsageRecord u = usageRepository.findByTenantIdAndPeriod(tenantId, period).orElseGet(() -> {
+            Usage now = usage(tenantId);
+            UsageRecord r = new UsageRecord();
+            r.setTenantId(tenantId);
+            r.setPeriod(period);
+            r.setPlanCode(plan.code());
+            r.setClients(now.used().get(Resource.CLIENTS));
+            r.setActiveLoans(now.used().get(Resource.ACTIVE_LOANS));
+            r.setBranches(now.used().get(Resource.BRANCHES));
+            r.setUsers(now.used().get(Resource.USERS));
+            YearMonth m = YearMonth.parse(period);
+            r.setSmsSent(entityManager.createQuery("select count(m) from NotificationMessage m where m.tenantId = :t and m.channel = 'SMS'"
+                            + " and m.status = tz.com.microfinace.notification.entities.MessageStatus.QUEUED and m.createdAt >= :from and m.createdAt < :to", Long.class)
+                    .setParameter("t", tenantId).setParameter("from", m.atDay(1).atStartOfDay()).setParameter("to", m.plusMonths(1).atDay(1).atStartOfDay()).getSingleResult());
+            r.setStorageMb(now.used().get(Resource.STORAGE_MB));
+            r.setCreatedBy(actorId);
+            return usageRepository.save(r);
+        });
+        if (invoiceRepository.findByTenantIdAndPeriod(tenantId, period).isPresent()) return Optional.empty();
+        Optional<TenantBilling> billing = billingRepository.findByTenantId(tenantId);
+        if (billing.isPresent() && !Boolean.TRUE.equals(billing.get().getConverted())) return Optional.empty(); // trial months are free
+        if (billing.isPresent() && billing.get().getConvertedAt() != null && YearMonth.from(billing.get().getConvertedAt()).isAfter(YearMonth.parse(period))) return Optional.empty();
+        SubscriptionInvoice i = new SubscriptionInvoice();
+        i.setInvoiceNo(DocumentNumbers.next("SUB", invoiceRepository::existsByInvoiceNo));
+        i.setTenantId(tenantId);
+        i.setPeriod(period);
+        i.setPlanCode(plan.code());
+        i.setAmount(plan.price());
+        i.setCurrency(plan.currency());
+        i.setUsageId(u.getId());
+        i.setIssuedOn(LocalDate.now());
+        i.setDueOn(LocalDate.now().plusDays(paymentDays));
+        i.setCreatedBy(actorId);
+        log.info("BILLING: invoice for {} {} {}", period, plan.code(), plan.price());
+        return Optional.of(invoiceRepository.save(i));
+    }
+
+    @Transactional
+    public SubscriptionInvoice recordPayment(UUID invoiceId, Payment p, AuthContext ctx) {
+        requirePlatform(ctx);
+        SubscriptionInvoice i = invoice(invoiceId);
+        if (i.getStatus() != SubscriptionInvoice.Status.ISSUED) throw new AfriException("The invoice is " + i.getStatus(), ResponseEnum.VALIDATION_ERROR);
+        if (p == null || p.paidOn() == null || p.reference() == null || p.reference().isBlank()) throw new AfriException("Give the payment date and bank reference", ResponseEnum.VALIDATION_ERROR);
+        if (p.paidOn().isAfter(LocalDate.now())) throw new AfriException("A payment is recorded once received", ResponseEnum.VALIDATION_ERROR);
+        i.setStatus(SubscriptionInvoice.Status.PAID);
+        i.setPaidOn(p.paidOn());
+        i.setPaymentReference(p.reference().trim());
+        i.setPaidRecordedBy(ctx.userId());
+        standingCache.remove(i.getTenantId());
+        return invoiceRepository.save(i);
+    }
+
+    @Transactional
+    public SubscriptionInvoice requestVoid(UUID invoiceId, String reason, AuthContext ctx) {
+        requirePlatform(ctx);
+        SubscriptionInvoice i = invoice(invoiceId);
+        if (i.getStatus() != SubscriptionInvoice.Status.ISSUED) throw new AfriException("The invoice is " + i.getStatus(), ResponseEnum.VALIDATION_ERROR);
+        if (reason == null || reason.isBlank()) throw new AfriException("Give the reason", ResponseEnum.VALIDATION_ERROR);
+        i.setStatus(SubscriptionInvoice.Status.VOID_REQUESTED);
+        i.setVoidReason(reason.trim());
+        i.setVoidRequestedBy(ctx.userId());
+        return invoiceRepository.save(i);
+    }
+
+    /** By someone other than who asked; refused puts the invoice back as issued. */
+    @Transactional
+    public SubscriptionInvoice decideVoid(UUID invoiceId, boolean approve, AuthContext ctx) {
+        requirePlatform(ctx);
+        SubscriptionInvoice i = invoice(invoiceId);
+        if (i.getStatus() != SubscriptionInvoice.Status.VOID_REQUESTED) throw new AfriException("The invoice is " + i.getStatus(), ResponseEnum.VALIDATION_ERROR);
+        AccessChangeRequest.requireDifferent(i.getVoidRequestedBy(), ctx.userId());
+        i.setStatus(approve ? SubscriptionInvoice.Status.VOID : SubscriptionInvoice.Status.ISSUED);
+        i.setVoidedBy(approve ? ctx.userId() : null);
+        if (!approve) i.setVoidRequestedBy(null);
+        standingCache.remove(i.getTenantId());
+        return invoiceRepository.save(i);
+    }
+
+    // ---------------------------------------------------------------- views
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> account(UUID tenantId) {
+        Plan plan = plan(tenantId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("plan", plan);
+        out.put("standing", computeStanding(tenantId, LocalDate.now()));
+        out.put("billing", billingRepository.findByTenantId(tenantId).orElse(null));
+        out.put("usage", usage(tenantId));
+        out.put("history", usageRepository.findTop24ByTenantIdOrderByPeriodDesc(tenantId));
+        out.put("invoices", invoiceRepository.findByTenantIdOrderByPeriodDesc(tenantId));
+        return out;
+    }
+
+    @Transactional(readOnly = true)
+    public List<SubscriptionInvoice> openInvoices(AuthContext ctx) {
+        requirePlatform(ctx);
+        return invoiceRepository.findTop500ByStatusInOrderByDueOn(OPEN);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private List<UUID> activeTenants() {
+        return entityManager.createQuery("select t.id from Tenant t where t.status = tz.com.microfinace.tenant.entities.TenantStatus.ACTIVE", UUID.class).getResultList();
+    }
+
+    private TenantBilling billing(UUID tenantId) {
+        plan(tenantId); // the institution exists
+        return billingRepository.findByTenantId(tenantId).orElseGet(() -> {
+            TenantBilling b = new TenantBilling();
+            b.setTenantId(tenantId);
+            b.setConverted(true); // onboarded before billing: already a customer
+            return b;
+        });
+    }
+
+    private SubscriptionInvoice invoice(UUID id) {
+        return invoiceRepository.findById(id).orElseThrow(() -> new AfriException("Invoice not found", ResponseEnum.NOT_FOUND));
+    }
+
+    private static YearMonth parse(String period) {
+        try {
+            return YearMonth.parse(period);
+        } catch (Exception e) {
+            throw new AfriException("Give the month as yyyy-MM", ResponseEnum.VALIDATION_ERROR);
+        }
+    }
+
+    private static void requirePlatform(AuthContext ctx) {
+        if (!ctx.isPlatform()) throw new AfriException("Only platform staff manage billing", ResponseEnum.FORBIDDEN);
+    }
+}

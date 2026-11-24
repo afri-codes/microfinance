@@ -1,0 +1,13 @@
+package tz.com.microfinace.valueChain.repositories;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import tz.com.microfinace.valueChain.entities.*;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+public interface VcSupplierPaymentRepository extends JpaRepository<VcSupplierPayment, UUID> {
+    Optional<VcSupplierPayment> findByIdAndTenantId(UUID id, UUID tenantId);
+    List<VcSupplierPayment> findByAgreementIdOrderByCreatedAt(UUID agreementId);
+}

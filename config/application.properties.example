@@ -1,0 +1,7 @@
+# Copy to config/application.properties (git-ignored) and fill in, or set the environment variables instead.
+# spring.datasource.password  <- DB_PASSWORD
+# spring.data.redis.password  <- REDIS_PASSWORD
+# security.jwt.secret-key     <- JWT_SECRET  (at least 32 random characters; afriSecurity refuses to start without it)
+spring.datasource.password=
+spring.data.redis.password=
+security.jwt.secret-key=
