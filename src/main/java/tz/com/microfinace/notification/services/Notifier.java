@@ -41,6 +41,10 @@ public class Notifier {
     private WhatsAppGateway whatsApp;
 
     private final NotificationMessageRepository messageRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PushGateway push;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.notification.repositories.CustomerDeviceRepository deviceRepository;
     private final NotificationTemplateRepository templateRepository;
     private final NotificationPreferenceRepository preferenceRepository;
     private final CustomerService customerService;
@@ -113,6 +117,27 @@ public class Notifier {
      * fails) SMS through notification-service. Sets the status, channel and time.
      */
     void dispatch(NotificationMessage m, String preferredChannel) {
+        if ("PUSH".equals(preferredChannel) && push != null && push.configured() && deviceRepository != null) {
+            boolean sent = false;
+            for (tz.com.microfinace.notification.entities.CustomerDevice d : deviceRepository.findByTenantIdAndCustomerIdAndActiveTrue(m.getTenantId(), m.getCustomerId())) {
+                try {
+                    if (push.send(d.getPushToken(), institution(m.getTenantId()), m.getBody())) sent = true;
+                    else {
+                        d.setActive(false); // the app was removed: the token is dead
+                        deviceRepository.save(d);
+                    }
+                } catch (Exception e) {
+                    log.warn("Push to a device of customer {} failed: {}", m.getCustomerId(), e.getMessage());
+                }
+            }
+            if (sent) {
+                m.setChannel("PUSH");
+                m.setStatus(MessageStatus.QUEUED);
+                m.setQueuedAt(LocalDateTime.now());
+                return;
+            }
+            // no live device: falls through to SMS
+        }
         if ("WHATSAPP".equals(preferredChannel) && whatsApp != null && whatsApp.configured() && whatsAppAllowed(m.getTenantId())) {
             try {
                 whatsApp.send(m.getRecipient(), m.getBody());

@@ -60,7 +60,7 @@ class CollectionServiceTest {
         PaymentRouter router = new PaymentRouter(loanPortfolio, loanService, savingsDirectory, savingsService, customerService, postingService, orgUnitDirectory);
         service = new CollectionService(repository, client, router, loanPortfolio, savingsDirectory, customerService, JsonMapper.builder().build(),
                 "MICROFINANCE", "1140", "2410");
-        listener = new PaymentResultListener(service, processedRepository);
+        listener = new PaymentResultListener(service, mock(MobilePayouts.class), processedRepository);
         when(repository.save(any())).thenAnswer(inv -> {
             PaymentCollection c = inv.getArgument(0);
             if (c.getId() == null) c.setId(UUID.randomUUID());

@@ -180,7 +180,7 @@ public class SavingsBook {
         }
         BigDecimal held = holds.stream().map(SavingsHold::getAmount).filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
         // withdrawals waiting for approval, or held by AML monitoring, keep their amount reserved
-        BigDecimal pending = java.util.stream.Stream.of(TransactionStatus.PENDING_APPROVAL, TransactionStatus.HELD)
+        BigDecimal pending = java.util.stream.Stream.of(TransactionStatus.PENDING_APPROVAL, TransactionStatus.HELD, TransactionStatus.PENDING_PAYOUT)
                 .flatMap(st -> transactionRepository.findByAccountIdAndStatus(account.getId(), st).stream())
                 .filter(t -> !t.getId().equals(excludingPendingId)).map(SavingsTransaction::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal minimum = v.getSavingsTerms() == null || v.getSavingsTerms().getMinBalance() == null ? BigDecimal.ZERO : v.getSavingsTerms().getMinBalance();

@@ -28,7 +28,7 @@ public class NotificationPreference extends BaseEntity<UUID> {
     /** Overrides the customer record's preferred language. */
     @Column(length = 5)
     private String language;
-    /** SMS (default) or WHATSAPP (BP-44); WhatsApp falls back to SMS when it cannot be delivered. */
+    /** SMS (default), WHATSAPP or PUSH (BP-44); each falls back to SMS when it cannot be delivered. */
     @Column(length = 10)
     private String channel;
 }

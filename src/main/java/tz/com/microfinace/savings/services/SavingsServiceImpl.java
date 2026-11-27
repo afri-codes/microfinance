@@ -65,6 +65,8 @@ public class SavingsServiceImpl implements SavingsService {
     private final tz.com.microfinace.accounting.services.FxBalancer fxBalancer;
     private final TransactionMonitor monitor;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.payments.services.MobilePayouts mobilePayouts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private tz.com.microfinace.kyc.services.KycLimits kycLimits;
 
     // ---------------------------------------------------------------- accounts
@@ -247,7 +249,7 @@ public class SavingsServiceImpl implements SavingsService {
         SavingsAccount account = find(accountId, ctx);
         VersionResponse v = version(account);
         LocalDate today = LocalDate.now();
-        checkChannel(request);
+        if (!systemPayout(request) || request.getChannel() == Channel.SYSTEM) checkChannel(request);
         // paid out in another currency (BP-53 step 3): the amount asked for is what the bank sends; the account pays it at
         // the published rate plus the spread; bank transfers only
         FxRates.Conversion fx = null;
@@ -303,9 +305,72 @@ public class SavingsServiceImpl implements SavingsService {
             log.info("Withdrawal of {} from {} {}", amount, account.getAccountNo(), aml.held() ? "held for review" : "waits for approval");
             return TransactionResponse.from(transactionRepository.save(pending));
         }
+        if (systemPayout(request)) return TransactionResponse.from(startPayout(account, amount, ref, narration(request, "Withdrawal"), today, ctx.userId(), null));
         return withCharges(postWithdrawal(account, v, amount, request.getChannel(), request.getExternalRef(), key,
                 narration(request, "Withdrawal"), today, ctx.userId(), null, fx).get(0));
     }
+
+    /** A mobile-money withdrawal the system pays out itself (no provider reference typed by staff), BP-14 controls. */
+    private boolean systemPayout(TransactionRequest request) {
+        return request.getChannel() == Channel.MOBILE_MONEY && isBlank(request.getExternalRef()) && mobilePayouts != null && mobilePayouts.enabled()
+                && (request.getCurrency() == null || request.getCurrency().isBlank());
+    }
+
+    private boolean systemPayout(SavingsTransaction pending) {
+        return pending.getChannel() == Channel.MOBILE_MONEY && isBlank(pending.getExternalRef()) && mobilePayouts != null && mobilePayouts.enabled();
+    }
+
+    /**
+     * BP-14 step 6 by mobile money: the withdrawal waits as PENDING_PAYOUT, its amount reserved, while the money is sent to
+     * the customer's own registered phone; it is posted when the provider confirms and released if the payout fails.
+     */
+    private SavingsTransaction startPayout(SavingsAccount account, BigDecimal amount, String key, String narration, LocalDate today, UUID actorId,
+                                           SavingsTransaction existing) {
+        SavingsTransaction t = existing;
+        if (t == null) {
+            t = new SavingsTransaction();
+            t.setTenantId(account.getTenantId());
+            t.setAccountId(account.getId());
+            t.setTransactionNo(DocumentNumbers.next("ST", no -> transactionRepository.existsByTenantIdAndTransactionNo(account.getTenantId(), no)));
+            t.setType(TransactionType.WITHDRAWAL);
+            t.setDirection(Direction.DEBIT);
+            t.setChannel(Channel.MOBILE_MONEY);
+            t.setBusinessDate(today);
+            t.setIdempotencyKey(key);
+            t.setNarration(narration);
+            t.setCreatedBy(actorId);
+        }
+        t.setAmount(amount);
+        t.setStatus(TransactionStatus.PENDING_PAYOUT);
+        t = transactionRepository.save(t);
+        var who = customerService.getForKyc(account.getTenantId(), account.getCustomerId());
+        mobilePayouts.request(new tz.com.microfinace.payments.services.MobilePayouts.Request(account.getTenantId(),
+                tz.com.microfinace.payments.entities.MobilePayout.Kind.SAVINGS_WITHDRAWAL, t.getId(), t.getTransactionNo(), amount, account.getCurrency(),
+                who.phone(), who.displayName(), account.getBranchId(), actorId));
+        log.info("Withdrawal {} of {} from {} sent to the customer's wallet", t.getTransactionNo(), amount, account.getAccountNo());
+        return t;
+    }
+
+    /** The payout's outcome: posted with the provider's reference, or released (refused) when it failed or was cancelled. */
+    @org.springframework.context.event.EventListener
+    @Transactional
+    public void onPayoutSettled(tz.com.microfinace.payments.services.MobilePayoutSettled e) {
+        if (e.kind() != tz.com.microfinace.payments.entities.MobilePayout.Kind.SAVINGS_WITHDRAWAL) return;
+        SavingsTransaction t = transactionRepository.findById(e.targetId()).filter(x -> x.getStatus() == TransactionStatus.PENDING_PAYOUT).orElse(null);
+        if (t == null) return;
+        if (!e.paid()) {
+            t.setStatus(TransactionStatus.REJECTED);
+            t.setReviewComment("Mobile-money payout failed or cancelled; the amount is available again");
+            transactionRepository.save(t);
+            log.info("Withdrawal {} released: payout {} did not pay", t.getTransactionNo(), e.reference());
+            return;
+        }
+        SavingsAccount account = accountRepository.findById(t.getAccountId()).orElseThrow();
+        t.setExternalRef(e.reference());
+        postWithdrawal(account, version(account), t.getAmount(), Channel.MOBILE_MONEY, e.reference(), t.getIdempotencyKey(), t.getNarration(), LocalDate.now(),
+                t.getCreatedBy(), t, null);
+    }
+
 
     @Override
     @Transactional(readOnly = true)
@@ -334,6 +399,12 @@ public class SavingsServiceImpl implements SavingsService {
                 : fxRates.costOf(account.getTenantId(), today, pending.getOriginalAmount(), pending.getOriginalCurrency(), account.getCurrency());
         BigDecimal amount = fx != null ? fx.converted() : pending.getAmount();
         checkWithdrawal(account, v, amount, pending.getChannel(), null, today, pending.getId()); // things may have changed while it waited
+        if (systemPayout(pending)) {
+            pending.setApprovedBy(ctx.userId());
+            pending.setApprovedAt(LocalDateTime.now());
+            pending.setReviewComment(blankToNull(comment));
+            return TransactionResponse.from(startPayout(account, amount, pending.getIdempotencyKey(), pending.getNarration(), today, pending.getCreatedBy(), pending));
+        }
         // The pending row itself is posted, so the request and the payment stay one record
         List<SavingsTransaction> written = postWithdrawal(account, v, amount, pending.getChannel(), pending.getExternalRef(),
                 pending.getIdempotencyKey(), pending.getNarration(), today, pending.getCreatedBy(), pending, fx);
@@ -382,6 +453,10 @@ public class SavingsServiceImpl implements SavingsService {
         }
         try {
             checkWithdrawal(account, v, amount, held.getChannel(), null, today, held.getId());
+            if (systemPayout(held)) {
+                startPayout(account, amount, held.getIdempotencyKey(), held.getNarration(), today, held.getCreatedBy(), held);
+                return;
+            }
             postWithdrawal(account, v, amount, held.getChannel(), held.getExternalRef(), held.getIdempotencyKey(), held.getNarration(), today,
                     held.getCreatedBy(), held, fx);
         } catch (AfriException e) { // things changed while it was held

@@ -228,6 +228,27 @@ public class MeController {
         return ok(meService.withdrawConsent(purpose, ctx(a)));
     }
 
+    @Operation(summary = "Register this phone for notifications", description = "pushToken from the app's messaging SDK; refreshed on each start")
+    @Permission(name = "Customer Register Device", code = "CUSTOMER_REGISTER_DEVICE", exempted = true)
+    @PostMapping("/devices")
+    public ResponseEntity<?> registerDevice(@RequestBody MeService.DeviceRequest body, Authentication a) {
+        return ok(meService.registerDevice(body, ctx(a)));
+    }
+
+    @Operation(summary = "My devices")
+    @Permission(name = "Customer Devices", code = "CUSTOMER_DEVICES", exempted = true)
+    @GetMapping("/devices")
+    public ResponseEntity<?> devices(Authentication a) {
+        return ok(meService.devices(ctx(a)));
+    }
+
+    @Operation(summary = "Remove a device", description = "It stops receiving notifications")
+    @Permission(name = "Customer Remove Device", code = "CUSTOMER_REMOVE_DEVICE", exempted = true)
+    @DeleteMapping("/devices/{id}")
+    public ResponseEntity<?> removeDevice(@PathVariable UUID id, Authentication a) {
+        return ok(meService.removeDevice(id, ctx(a)));
+    }
+
     private ResponseEntity<?> ok(Object body) {
         return apiResponseUtil.getResponse(body, ResponseEnum.SUCCESS);
     }

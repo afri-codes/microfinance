@@ -99,6 +99,8 @@ public class LoanApplicationServiceImpl implements LoanApplicationService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private PayoutGate payoutGate;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.payments.services.MobilePayouts mobilePayouts;
 
     // ---------------------------------------------------------------- drafts
 
@@ -366,7 +368,8 @@ public class LoanApplicationServiceImpl implements LoanApplicationService {
     public ApplicationResponse requestDisbursement(UUID applicationId, DisbursementRequest r, AuthContext ctx) {
         LoanApplication a = find(applicationId, ctx);
         requireStatus(a, ApplicationStatus.ACCEPTED);
-        if (r.getChannel() != Channel.CASH && (r.getReference() == null || r.getReference().isBlank())) {
+        boolean systemPayout = r.getChannel() == Channel.MOBILE_MONEY && mobilePayouts != null && mobilePayouts.enabled();
+        if (r.getChannel() != Channel.CASH && !systemPayout && (r.getReference() == null || r.getReference().isBlank())) {
             throw new AfriException("Give the " + r.getChannel() + " reference of the payout", ResponseEnum.VALIDATION_ERROR);
         }
         if (r.getChannel() == Channel.SAVINGS_OFFSET || r.getChannel() == Channel.REFINANCE || r.getChannel() == Channel.GROUP_MEETING
@@ -649,6 +652,14 @@ public class LoanApplicationServiceImpl implements LoanApplicationService {
         t.setJournalEntryId(book.post(loan, "LOAN_DISBURSED:" + loan.getId(), "LOAN_DISBURSED", "Disbursement", today, lines, ctx.userId()));
         transactionRepository.save(t);
         book.recordCash(a.getTenantId(), leg, false, net, t, a.getDisbursementRequestedBy());
+        if (a.getDisbursementChannel() == Channel.MOBILE_MONEY && mobilePayouts != null && mobilePayouts.enabled()) {
+            // BP-22 steps 6-7: sent to the customer's own registered phone once this commits; booked to 2496 until paid
+            glAccounts.ensureDefaultAccount(a.getTenantId(), LoanBook.MOBILE_PAYOUT_CLEARING, ctx.userId());
+            var who = customerService.getForKyc(a.getTenantId(), a.getCustomerId());
+            mobilePayouts.request(new tz.com.microfinace.payments.services.MobilePayouts.Request(a.getTenantId(),
+                    tz.com.microfinace.payments.entities.MobilePayout.Kind.LOAN_DISBURSEMENT, loan.getId(), loan.getLoanNo(), net, a.getCurrency(),
+                    who.phone(), who.displayName(), a.getBranchId(), ctx.userId()));
+        }
         if (a.getDisbursementChannel() == Channel.RAIL) {
             payoutGate.requireReady(a.getTenantId(), a.getDisbursementReference(), a.getId());
             payoutGate.release(a.getTenantId(), a.getDisbursementReference(), loan.getId(), loan.getLoanNo(), net, a.getCurrency(), a.getBranchId(), ctx.userId());

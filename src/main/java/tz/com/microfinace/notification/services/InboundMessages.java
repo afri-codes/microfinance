@@ -171,7 +171,9 @@ public class InboundMessages {
     public NotificationPreference setChannel(UUID customerId, String channel, AuthContext ctx) {
         UUID tenantId = requireTenant(ctx);
         customerService.getContact(tenantId, customerId); // this institution's customer
-        if (!"SMS".equals(channel) && !"WHATSAPP".equals(channel)) throw new AfriException("The channel is SMS or WHATSAPP", ResponseEnum.VALIDATION_ERROR);
+        if (!"SMS".equals(channel) && !"WHATSAPP".equals(channel) && !"PUSH".equals(channel)) {
+            throw new AfriException("The channel is SMS, WHATSAPP or PUSH (the customer app; SMS when no device is registered)", ResponseEnum.VALIDATION_ERROR);
+        }
         NotificationPreference p = preference(tenantId, customerId);
         p.setChannel(channel);
         return preferenceRepository.save(p);

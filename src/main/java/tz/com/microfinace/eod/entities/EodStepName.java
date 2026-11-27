@@ -22,5 +22,9 @@ public enum EodStepName {
     PROVISIONING,
     /** Month end only, when IFRS 9 is on: the ECL run for review and approval (BP-54). */
     ECL,
+    /** Month end only: straight-line depreciation of the fixed-asset register (BP-34 end of month). */
+    DEPRECIATION,
+    /** The day's figures per branch for dashboards and the data warehouse (BP-34 step 11). */
+    REPORT_SNAPSHOT,
     CLOSE_DAY
 }

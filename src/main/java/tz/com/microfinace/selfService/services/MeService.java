@@ -87,6 +87,7 @@ public class MeService {
     private final DsrService dsrService;
     private final FileService fileService;
     private final KycService kycService;
+    private final tz.com.microfinace.notification.repositories.CustomerDeviceRepository deviceRepository;
     private final TenantService tenantService;
 
     public record Me(UUID customerId, String customerNo, String name, String phone, String language, boolean reminders) {
@@ -435,5 +436,45 @@ public class MeService {
 
     private AfriException notYours() {
         return new AfriException("Not found", ResponseEnum.NOT_FOUND);
+    }
+
+    // ---------------------------------------------------------------- devices (BP-42 device management, BP-44 push)
+
+    public record DeviceRequest(String pushToken, String platform, String model) {
+    }
+
+    /** The app registers (or refreshes) this phone's push token; a token moved from another customer is taken over. */
+    @Transactional
+    public tz.com.microfinace.notification.entities.CustomerDevice registerDevice(DeviceRequest r, AuthContext ctx) {
+        CustomerCredential c = auth.credentialOf(ctx.userId());
+        if (r == null || r.pushToken() == null || r.pushToken().isBlank() || r.pushToken().length() > 500) {
+            throw new AfriException("Give the device's push token", ResponseEnum.VALIDATION_ERROR);
+        }
+        tz.com.microfinace.notification.entities.CustomerDevice d = deviceRepository.findByPushToken(r.pushToken().trim())
+                .orElseGet(tz.com.microfinace.notification.entities.CustomerDevice::new);
+        d.setTenantId(c.getTenantId());
+        d.setCustomerId(c.getCustomerId());
+        d.setPushToken(r.pushToken().trim());
+        d.setPlatform(r.platform());
+        d.setModel(r.model());
+        d.setActive(true);
+        d.setLastSeenAt(java.time.LocalDateTime.now());
+        return deviceRepository.save(d);
+    }
+
+    @Transactional(readOnly = true)
+    public List<tz.com.microfinace.notification.entities.CustomerDevice> devices(AuthContext ctx) {
+        CustomerCredential c = auth.credentialOf(ctx.userId());
+        return deviceRepository.findByTenantIdAndCustomerIdOrderByLastSeenAtDesc(c.getTenantId(), c.getCustomerId());
+    }
+
+    /** A lost or old phone stops receiving notifications. */
+    @Transactional
+    public tz.com.microfinace.notification.entities.CustomerDevice removeDevice(UUID deviceId, AuthContext ctx) {
+        CustomerCredential c = auth.credentialOf(ctx.userId());
+        tz.com.microfinace.notification.entities.CustomerDevice d = deviceRepository.findById(deviceId)
+                .filter(x -> x.getCustomerId().equals(c.getCustomerId()) && x.getTenantId().equals(c.getTenantId())).orElseThrow(this::notYours);
+        d.setActive(false);
+        return deviceRepository.save(d);
     }
 }

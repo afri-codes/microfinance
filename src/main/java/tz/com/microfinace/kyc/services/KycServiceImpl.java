@@ -38,6 +38,8 @@ public class KycServiceImpl implements KycService {
     private final ScreeningService screeningService;
     private final FileService fileService;
     private final List<IdentityVerifier> identityVerifiers;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private KycDocumentChecks documentChecks;
     @org.springframework.beans.factory.annotation.Value("${customer.profile.min-completeness:70}")
     private int minCompleteness = 70;
 
@@ -148,6 +150,9 @@ public class KycServiceImpl implements KycService {
         requireDocuments(profile, customer);
 
         verifyIdentity(profile, customer, ctx);
+        if (documentChecks != null) { // OCR, face match and liveness (BP-08 steps 1 and 3); unavailable ones are done by eye
+            documentChecks.run(profile, customer, ctx).forEach(c -> addCheck(profile, c.type(), c.provider(), c.result(), c.score(), c.note(), ctx.userId()));
+        }
         List<ScreeningResult> hits = screeningService.screen(customer);
         profile.setRiskLevel(assessRisk(customer, hits, profile.isPep()));
         if (!KycRules.tierIsEnough(profile.getTier(), profile.getRiskLevel(), profile.isPep())) {

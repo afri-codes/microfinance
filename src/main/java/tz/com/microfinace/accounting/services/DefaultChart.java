@@ -75,6 +75,7 @@ final class DefaultChart {
             new Account("2490", "Agent e-float", LIABILITY, "2400", false),
             new Account("2494", "Card scheme settlement", LIABILITY, "2400", false),
             new Account("2495", "Outbound payments in clearing", LIABILITY, "2400", false),
+            new Account("2496", "Mobile money payouts in transit", LIABILITY, "2400", false),
             new Account("2499", "Remittances awaiting credit", LIABILITY, "2400", false),
             new Account("2497", "Payable to input suppliers", LIABILITY, "2000", false),
             new Account("2498", "Payable to BNPL merchants", LIABILITY, "2000", false),

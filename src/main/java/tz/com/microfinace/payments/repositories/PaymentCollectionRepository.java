@@ -18,6 +18,8 @@ public interface PaymentCollectionRepository extends JpaRepository<PaymentCollec
 
     Optional<PaymentCollection> findByReference(String reference);
 
+    java.util.List<PaymentCollection> findTop200ByStatusAndPaidAtBefore(tz.com.microfinace.payments.entities.CollectionStatus status, java.time.LocalDateTime before);
+
     @Query("select c from PaymentCollection c where c.tenantId = :tenantId and (:status is null or c.status = :status) order by c.createdAt desc")
     Page<PaymentCollection> search(@Param("tenantId") UUID tenantId, @Param("status") CollectionStatus status, Pageable pageable);
 }

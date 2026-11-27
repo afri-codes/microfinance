@@ -19,6 +19,7 @@ import java.time.LocalDateTime;
 @RequiredArgsConstructor
 public class PaymentResultListener {
     private final CollectionService collectionService;
+    private final MobilePayouts mobilePayouts;
     private final ProcessedPaymentEventRepository processedRepository;
 
     @KafkaListener(topics = "${payment.service.result-topic:microfinance.payment.results}", groupId = "${payment.service.result-group:microfinance-payment-results}",
@@ -35,7 +36,8 @@ public class PaymentResultListener {
         if (e.getEventId() != null && processedRepository.existsById(e.getEventId())) {
             return; // redelivery
         }
-        collectionService.apply(e);
+        if ("PAYOUT".equals(e.getMethod())) mobilePayouts.apply(e); // B2C payouts (BP-22, BP-14)
+        else collectionService.apply(e);
         if (e.getEventId() != null) {
             processedRepository.save(new ProcessedPaymentEvent(e.getEventId(), LocalDateTime.now()));
         }

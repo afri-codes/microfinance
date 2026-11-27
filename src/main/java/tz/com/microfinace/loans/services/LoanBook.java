@@ -41,6 +41,8 @@ public class LoanBook {
     public static final String AGENT_FLOAT = "2490";
     /** Payouts sent on a rail and not yet settled by the scheme (BP-58). */
     public static final String OUTBOUND_CLEARING = "2495";
+    /** Disbursements sent to a wallet by the system wait here until the provider confirms (BP-22). */
+    public static final String MOBILE_PAYOUT_CLEARING = "2496";
     /** Owed to value-chain input suppliers for inputs delivered to farmers (BP-70). */
     public static final String SUPPLIER_PAYABLE = "2497";
     /** Assets the institution bought for a Murabaha sale, until sold to the customer (BP-67). */
@@ -59,6 +61,8 @@ public class LoanBook {
     private final LoanTransactionRepository transactionRepository;
     private final PostingService postingService;
     private final TellerCash tellerCash;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.payments.services.MobilePayouts mobilePayouts;
 
     public LoanSettings settings(UUID tenantId) {
         return settingsRepository.findByTenantId(tenantId).orElse(DEFAULTS);
@@ -174,7 +178,8 @@ public class LoanBook {
             case CASH -> tellerCash.prepare(tenantId, tellerId, cashIn, amount, currency)
                     .map(t -> new ChannelLeg(t.accountCode(), t.branchId(), t))
                     .orElseGet(() -> new ChannelLeg(s.getCashAccountCode(), loanBranch, null));
-            case MOBILE_MONEY -> new ChannelLeg(s.getMobileMoneyAccountCode(), loanBranch, null);
+            case MOBILE_MONEY -> new ChannelLeg(!cashIn && mobilePayouts != null && mobilePayouts.enabled() ? MOBILE_PAYOUT_CLEARING : s.getMobileMoneyAccountCode(),
+                    loanBranch, null);
             case BANK -> new ChannelLeg(s.getBankAccountCode(), loanBranch, null);
             case SAVINGS_OFFSET -> new ChannelLeg(OFFSET_CLEARING, loanBranch, null);
             case REFINANCE -> new ChannelLeg(REFINANCE_CLEARING, loanBranch, null);

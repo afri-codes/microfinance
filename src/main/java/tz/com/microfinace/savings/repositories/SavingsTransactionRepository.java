@@ -37,10 +37,10 @@ public interface SavingsTransactionRepository extends JpaRepository<SavingsTrans
     BigDecimal netAfter(@Param("accountId") UUID accountId, @Param("date") LocalDate date);
 
     @Query("select count(t) from SavingsTransaction t where t.accountId = :accountId and t.type = :type"
-            + " and t.status in (tz.com.microfinace.savings.entities.TransactionStatus.POSTED, tz.com.microfinace.savings.entities.TransactionStatus.PENDING_APPROVAL, tz.com.microfinace.savings.entities.TransactionStatus.HELD) and t.businessDate between :from and :to")
+            + " and t.status in (tz.com.microfinace.savings.entities.TransactionStatus.POSTED, tz.com.microfinace.savings.entities.TransactionStatus.PENDING_APPROVAL, tz.com.microfinace.savings.entities.TransactionStatus.HELD, tz.com.microfinace.savings.entities.TransactionStatus.PENDING_PAYOUT) and t.businessDate between :from and :to")
     long count(@Param("accountId") UUID accountId, @Param("type") TransactionType type, @Param("from") LocalDate from, @Param("to") LocalDate to);
 
     @Query("select coalesce(sum(t.amount), 0) from SavingsTransaction t where t.accountId = :accountId and t.type = :type"
-            + " and t.status in (tz.com.microfinace.savings.entities.TransactionStatus.POSTED, tz.com.microfinace.savings.entities.TransactionStatus.PENDING_APPROVAL, tz.com.microfinace.savings.entities.TransactionStatus.HELD) and t.businessDate between :from and :to")
+            + " and t.status in (tz.com.microfinace.savings.entities.TransactionStatus.POSTED, tz.com.microfinace.savings.entities.TransactionStatus.PENDING_APPROVAL, tz.com.microfinace.savings.entities.TransactionStatus.HELD, tz.com.microfinace.savings.entities.TransactionStatus.PENDING_PAYOUT) and t.businessDate between :from and :to")
     BigDecimal sum(@Param("accountId") UUID accountId, @Param("type") TransactionType type, @Param("from") LocalDate from, @Param("to") LocalDate to);
 }

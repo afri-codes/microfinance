@@ -48,6 +48,12 @@ public class CollectionService {
     private final String system;
     private final String clearingAccount;
     private final String suspenseAccount;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MobilePayouts mobilePayouts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.support.TransactionTemplate transactions;
+    @Value("${payment.service.suspense.refund-after-days:7}")
+    private int refundAfterDays = 7;
 
     public CollectionService(PaymentCollectionRepository collectionRepository, PaymentServiceClient client, PaymentRouter router,
                              LoanPortfolio loanPortfolio, SavingsDirectory savingsDirectory, CustomerService customerService, JsonMapper jsonMapper,
@@ -270,6 +276,57 @@ public class CollectionService {
 
     private void clearSuspense(PaymentCollection c, String key, String description, UUID actorId) {
         router.suspense(c.getTenantId(), c.getPaidAmount(), c.getCurrency(), clearingAccount, suspenseAccount, false, key, description, actorId);
+    }
+
+    // ---------------------------------------------------------------- unresolved suspense (BP-35 step 5)
+
+    /**
+     * Daily: a payment left in suspense longer than {@code payment.service.suspense.refund-after-days} is refunded to the
+     * phone that paid it, by mobile-money payout; suspense is cleared only when the refund is paid. Without payouts the
+     * items are listed in the log for a person to refund by hand.
+     */
+    @org.springframework.scheduling.annotation.Scheduled(cron = "${payment.service.suspense.refund-cron:0 0 7 * * *}")
+    public int refundStale() {
+        LocalDateTime before = LocalDateTime.now().minusDays(refundAfterDays);
+        int n = 0;
+        for (PaymentCollection c : collectionRepository.findTop200ByStatusAndPaidAtBefore(CollectionStatus.NEEDS_ATTENTION, before)) {
+            if (mobilePayouts == null || !mobilePayouts.enabled() || transactions == null) {
+                log.warn("SUSPENSE_OVERDUE {} {} {} unresolved since {}: refund it", c.getReference(), c.getPaidAmount(), c.getCurrency(), c.getPaidAt());
+                continue;
+            }
+            if (c.getMessage() != null && c.getMessage().startsWith("Refund sent")) continue;
+            try {
+                transactions.executeWithoutResult(s -> {
+                    mobilePayouts.request(new MobilePayouts.Request(c.getTenantId(), tz.com.microfinace.payments.entities.MobilePayout.Kind.COLLECTION_REFUND,
+                            c.getId(), c.getReference(), c.getPaidAmount(), c.getCurrency(), c.getPhone(), null, null, PaymentRouter.SYSTEM_USER));
+                    c.setMessage("Refund sent: unresolved for " + refundAfterDays + " days");
+                    collectionRepository.save(c);
+                });
+                n++;
+            } catch (RuntimeException e) {
+                log.warn("Refund of {} not started: {}", c.getReference(), e.getMessage());
+            }
+        }
+        return n;
+    }
+
+    /** The refund payout's outcome: paid clears suspense; not paid leaves the item for a person. */
+    @org.springframework.context.event.EventListener
+    @org.springframework.transaction.annotation.Transactional
+    public void onRefundSettled(MobilePayoutSettled e) {
+        if (e.kind() != tz.com.microfinace.payments.entities.MobilePayout.Kind.COLLECTION_REFUND) return;
+        PaymentCollection c = collectionRepository.findByIdAndTenantId(e.targetId(), e.tenantId()).orElse(null);
+        if (c == null || c.getStatus() != CollectionStatus.NEEDS_ATTENTION) return;
+        if (!e.paid()) {
+            c.setMessage("Refund failed: route or refund by hand");
+            collectionRepository.save(c);
+            return;
+        }
+        clearSuspense(c, "COLLECTION_REFUND:" + c.getId(), "Payment " + c.getReference() + " refunded to the payer (" + e.reference() + ")", e.actorId());
+        c.setStatus(CollectionStatus.REFUNDED);
+        c.setMessage("Refunded to the payer's phone (" + e.reference() + ")");
+        c.setResolvedAt(LocalDateTime.now());
+        collectionRepository.save(c);
     }
 
     // ---------------------------------------------------------------- queries

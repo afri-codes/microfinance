@@ -60,6 +60,10 @@ public class EodServiceImpl implements EodService {
     private final tz.com.microfinace.accounting.services.FxRevaluation fxRevaluation;
     private final EclRunner eclRunner;
     private final CollectionsRunner collectionsRunner;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.accounting.services.FixedAssets fixedAssets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.reporting.services.DailySnapshot dailySnapshot;
 
     public EodServiceImpl(BusinessDayRepository businessDayRepository, EodRunRepository runRepository, EodSettingsRepository settingsRepository,
                           ParSnapshotRepository snapshotRepository, LoanPortfolio loanPortfolio, SavingsDirectory savingsDirectory,
@@ -279,6 +283,17 @@ public class EodServiceImpl implements EodService {
                 String done = date.equals(YearMonth.from(date).atEndOfMonth()) ? eclRunner.monthEnd(tenantId, date, actorId) : null;
                 if (done == null) step.setStatus(EodStepStatus.SKIPPED);
                 else step.setMessage(done);
+                yield null;
+            }
+            case DEPRECIATION -> {
+                String done = fixedAssets != null && date.equals(YearMonth.from(date).atEndOfMonth()) ? fixedAssets.monthEnd(tenantId, date, actorId) : null;
+                if (done == null) step.setStatus(EodStepStatus.SKIPPED);
+                else step.setMessage(done);
+                yield null;
+            }
+            case REPORT_SNAPSHOT -> {
+                if (dailySnapshot == null) step.setStatus(EodStepStatus.SKIPPED);
+                else step.setMessage(dailySnapshot.take(tenantId, date));
                 yield null;
             }
             case CLOSE_DAY -> null;
