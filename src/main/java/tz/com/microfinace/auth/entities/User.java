@@ -43,6 +43,15 @@ public class User extends BaseEntity<UUID> {
     private String mobileNumber;
     @Column(name = "tenant_id")
     private UUID tenantId;
+    /** Preferred language for the token and messages (sw, en); the tenant's language when null. */
+    @Column(length = 10)
+    private String locale;
+    /** Where this person may sign in from (BP-04 4b): comma-separated IPs or CIDR ranges; anywhere when null. */
+    @Column(name = "allowed_ips", length = 500)
+    private String allowedIps;
+    /** When this person may sign in (BP-04 4b), e.g. "07:00-19:00" in the tenant's time zone; any time when null. */
+    @Column(name = "login_hours", length = 20)
+    private String loginHours;
     @Column(name = "branch_id")
     private UUID branchId;
     @Column(name = "last_login")

@@ -1,5 +1,7 @@
 package tz.com.microfinace.savings.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -60,6 +62,7 @@ public class SavingsTransactionController {
     }
 
     @Operation(summary = "Reverse a deposit or withdrawal", description = "With its fees and journal; never by the user who made it")
+    @RequiresStepUp
     @Permission(name = "Reverse Savings Transaction", code = "REVERSE_SAVINGS_TRANSACTION")
     @PostMapping("/{id}/reverse")
     public ResponseEntity<?> reverse(@PathVariable UUID id, @RequestBody @Valid ReasonRequest request, Authentication authentication) {

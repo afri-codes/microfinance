@@ -1,5 +1,7 @@
 package tz.com.microfinace.groups.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -54,6 +56,7 @@ public class GroupLoanController {
     }
 
     @Operation(summary = "Authorise the batch payout", description = "By someone other than who requested it")
+    @RequiresStepUp
     @Permission(name = "Authorise Group Disbursement", code = "AUTHORISE_GROUP_DISBURSEMENT")
     @PostMapping("/{id}/disbursement/authorise")
     public ResponseEntity<?> authorise(@PathVariable UUID id, Authentication a) {

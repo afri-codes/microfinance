@@ -1,5 +1,7 @@
 package tz.com.microfinace.reporting.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -41,6 +43,7 @@ public class ReportController {
     }
 
     @Operation(summary = "Export", description = "CSV of loan-portfolio, disbursements, collections or savings-balances")
+    @RequiresStepUp
     @Permission(name = "Export Reports", code = "EXPORT_REPORTS")
     @GetMapping(value = "/{name}/export", produces = "text/csv")
     public ResponseEntity<String> export(@PathVariable String name,

@@ -59,6 +59,14 @@ public class CustomerController {
         return apiResponseUtil.getResponse(customerService.searchCustomers(q, status, branchId, pageable, ctx(authentication)), ResponseEnum.SUCCESS);
     }
 
+    @Operation(summary = "Profile completeness", description = "0 to 100 and what is missing; KYC submission needs customer.profile.min-completeness (BP-07)")
+    @Permission(name = "View Customer Completeness", code = "VIEW_CUSTOMER_COMPLETENESS")
+    @GetMapping("/{id}/completeness")
+    public ResponseEntity<?> completeness(@PathVariable UUID id, Authentication authentication) {
+        AuthContext c = ctx(authentication);
+        return apiResponseUtil.getResponse(customerService.completeness(c.tenantId(), id), ResponseEnum.SUCCESS);
+    }
+
     @Operation(summary = "Customer 360", description = "Profile, addresses, contacts, household, income, status history and pending changes; "
             + "ID number and phone are masked")
     @Permission(name = "View Customer", code = "VIEW_CUSTOMER")

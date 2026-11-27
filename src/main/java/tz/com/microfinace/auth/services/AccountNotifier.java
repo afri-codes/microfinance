@@ -87,6 +87,25 @@ public class AccountNotifier {
         sendEmail(user, EmailType.PASSWORD_RESET, "Account password reset link", props);
     }
 
+    /** A notice to an institution's billing or admin address (invoices, usage warnings; BP-02), not to a user account. */
+    public void sendNotice(String to, java.util.UUID tenantId, String subject, String text) {
+        if (to == null || to.isBlank()) return;
+        TemplatedEmail email = new TemplatedEmail();
+        email.setEmailType(EmailType.INVOICE);
+        email.setTo(to);
+        email.setSubject(subject);
+        Map<String, Object> props = new java.util.HashMap<>();
+        props.put("subject", subject);
+        props.put("message", text);
+        email.setProperties(props);
+        if (tenantId != null) email.setCompanyId(tenantId.toString());
+        try {
+            rabbitTemplate.convertAndSend(templatedEmailQueue, email);
+        } catch (Exception e) {
+            log.error("Could not queue notice '{}' to {}: {}", subject, to, e.getMessage());
+        }
+    }
+
     private void sendEmail(User user, EmailType type, String subject, Map<String, Object> props) {
         TemplatedEmail email = new TemplatedEmail();
         email.setEmailType(type);

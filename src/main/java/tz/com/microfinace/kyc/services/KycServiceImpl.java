@@ -38,6 +38,8 @@ public class KycServiceImpl implements KycService {
     private final ScreeningService screeningService;
     private final FileService fileService;
     private final List<IdentityVerifier> identityVerifiers;
+    @org.springframework.beans.factory.annotation.Value("${customer.profile.min-completeness:70}")
+    private int minCompleteness = 70;
 
     @Override
     @Transactional(readOnly = true)
@@ -133,6 +135,12 @@ public class KycServiceImpl implements KycService {
         CustomerKycView customer = customer(customerId, ctx);
         if (customer.status() == CustomerStatus.CLOSED || customer.status() == CustomerStatus.DECEASED) {
             throw new AfriException("KYC cannot be submitted for a " + customer.status() + " customer", ResponseEnum.VALIDATION_ERROR);
+        }
+        // BP-07 business rule: the profile must be complete enough before KYC is asked for
+        var completeness = customerService.completeness(customer.tenantId(), customerId);
+        if (completeness != null && completeness.percent() < minCompleteness) {
+            throw new AfriException("The profile is " + completeness.percent() + "% complete; at least " + minCompleteness
+                    + "% is needed before KYC. Missing: " + String.join(", ", completeness.missing()), ResponseEnum.VALIDATION_ERROR);
         }
         KycProfile profile = editableProfile(customer);
         profile.setTier(request.getTier());

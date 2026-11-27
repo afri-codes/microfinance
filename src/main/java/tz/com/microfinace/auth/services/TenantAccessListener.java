@@ -38,7 +38,7 @@ public class TenantAccessListener {
     public void onTenantEvent(TenantLifecycleEvent event) {
         switch (event.type()) {
             case ACTIVATED -> provisionAdministrator(event);
-            case SUSPENDED -> endSessions(event);
+            case SUSPENDED, TERMINATED -> endSessions(event);
             default -> { }
         }
     }

@@ -63,6 +63,9 @@ public interface CustomerService {
     /** For the KYC module: unmasked identity data for checks and screening (never returned from an API). */
     CustomerKycView getForKyc(UUID tenantId, UUID customerId);
 
+    /** Profile completeness, 0 to 100, with what is missing (BP-07). */
+    ProfileCompleteness.Score completeness(UUID tenantId, UUID customerId);
+
     /** For the KYC module: records the customer's KYC status (SUBMITTED, REJECTED, EXPIRED ...). */
     void updateKycStatus(UUID tenantId, UUID customerId, String kycStatus);
 

@@ -1,5 +1,7 @@
 package tz.com.microfinace.loans.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -123,6 +125,7 @@ public class LoanApplicationController {
     }
 
     @Operation(summary = "Authorise disbursement", description = "Checker; creates the loan, schedule and journal")
+    @RequiresStepUp
     @Permission(name = "Authorise Loan Disbursement", code = "AUTHORISE_LOAN_DISBURSEMENT")
     @PostMapping("/{id}/disbursement/authorise")
     public ResponseEntity<?> authorise(@PathVariable UUID id, Authentication authentication) {

@@ -33,6 +33,9 @@ public interface UserService {
 
     UserResponse unlockUser(UUID userId, AuthContext ctx);
 
+    /** Where and when the user may sign in, and their language (BP-04 4b); blank values remove a restriction. */
+    UserResponse setAccessRestrictions(UUID userId, String allowedIps, String loginHours, String locale, AuthContext ctx);
+
     /** Lost phone: removes the user's authenticator app (they add a new one at the next sign-in) and signs them out. */
     UserResponse resetMfa(UUID userId, AuthContext ctx);
 

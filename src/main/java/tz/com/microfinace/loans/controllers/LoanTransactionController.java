@@ -1,5 +1,7 @@
 package tz.com.microfinace.loans.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -47,6 +49,7 @@ public class LoanTransactionController {
     }
 
     @Operation(summary = "Approve a reversal", description = "Never by the requester")
+    @RequiresStepUp
     @Permission(name = "Approve Loan Repayment Reversal", code = "APPROVE_LOAN_REPAYMENT_REVERSAL")
     @PostMapping("/{id}/reversal/approve")
     public ResponseEntity<?> approveReversal(@PathVariable UUID id, Authentication authentication) {

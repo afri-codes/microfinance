@@ -42,6 +42,8 @@ public class EInvoicing {
     private static final int[] BACKOFF_MINUTES = {1, 5, 30, 120, 720};
 
     private final TaxSettingsRepository settingsRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.integration.services.ConnectionTester connectionTester;
     private final FiscalReceiptRepository receiptRepository;
     private final TaxLineRepository taxLineRepository;
     private final EInvoiceGateway gateway;
@@ -79,6 +81,9 @@ public class EInvoicing {
         if (r.eInvoicing() != null) s.setEInvoicing(r.eInvoicing());
         if (s.isEInvoicing() && (s.getAuthority() == TaxSettings.Authority.NONE || blank(s.getEndpointUrl()) || blank(s.getTaxpayerId()) || blank(s.getDeviceId()))) {
             throw new AfriException("E-invoicing needs the authority, its endpoint, the taxpayer number and the registered device", ResponseEnum.VALIDATION_ERROR);
+        }
+        if (s.isEInvoicing() && connectionTester != null && !connectionTester.test(tenantId, "tax-authority", s.getEndpointUrl()).isOk()) {
+            s.setEInvoicing(false); // BP-01 step 9: stays off until the authority's endpoint answers
         }
         log.info("Tax settings of tenant {} changed by {}: authority {}, e-invoicing {}, TIN {}", tenantId, ctx.userId(), s.getAuthority(), s.isEInvoicing(),
                 s.getTaxpayerId());

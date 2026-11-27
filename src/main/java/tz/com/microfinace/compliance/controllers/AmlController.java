@@ -1,5 +1,7 @@
 package tz.com.microfinace.compliance.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -124,6 +126,7 @@ public class AmlController {
     }
 
     @Operation(summary = "Download the STR XML", description = "goAML file for the FIU portal; the download is audited")
+    @RequiresStepUp
     @Permission(name = "Export STR", code = "EXPORT_STR")
     @GetMapping("/str/{id}/xml")
     public ResponseEntity<String> strXml(@PathVariable UUID id, Authentication a) {

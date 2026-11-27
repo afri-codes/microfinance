@@ -105,6 +105,32 @@ public class BillingController {
         return apiResponseUtil.getResponse(body, ResponseEnum.SUCCESS);
     }
 
+    public record PlanChange(String planCode) {
+    }
+
+    @Operation(summary = "An invoice as PDF", description = "Our own invoices; platform staff any")
+    @Permission(name = "Download Subscription Invoice", code = "DOWNLOAD_SUBSCRIPTION_INVOICE")
+    @GetMapping(value = "/api/billing/invoices/{id}/pdf", produces = "application/pdf")
+    public ResponseEntity<byte[]> invoicePdf(@PathVariable UUID id, Authentication a) {
+        return ResponseEntity.ok().header("Content-Disposition", "inline; filename=\"invoice-" + id + ".pdf\"").body(service.invoicePdf(id, ctx(a)));
+    }
+
+    @Operation(summary = "Change our plan", description = "An upgrade applies at once; a downgrade from next month, if usage fits the smaller plan (BP-02 step 4)")
+    @Permission(name = "Change Subscription Plan", code = "CHANGE_SUBSCRIPTION_PLAN")
+    @PostMapping("/api/billing/plan")
+    public ResponseEntity<?> changeMyPlan(@RequestBody PlanChange body, Authentication a) {
+        AuthContext ctx = ctx(a);
+        if (ctx.tenantId() == null) throw new AfriException("Sign in as the institution's staff", ResponseEnum.FORBIDDEN);
+        return ok(service.changePlan(ctx.tenantId(), body.planCode(), ctx));
+    }
+
+    @Operation(summary = "Change an institution's plan")
+    @Permission(name = "Change Tenant Plan", code = "CHANGE_TENANT_PLAN")
+    @PostMapping("/api/platform/billing/tenants/{tenantId}/plan")
+    public ResponseEntity<?> changePlan(@PathVariable UUID tenantId, @RequestBody PlanChange body, Authentication a) {
+        return ok(service.changePlan(tenantId, body.planCode(), ctx(a)));
+    }
+
     private AuthContext ctx(Authentication a) {
         return AuthContext.of(a, authDetailsExtractor);
     }

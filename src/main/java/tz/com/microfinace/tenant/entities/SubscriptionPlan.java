@@ -49,6 +49,18 @@ public class SubscriptionPlan extends BaseEntity<UUID> {
     @Column(name = "currency", nullable = false, length = 3)
     private String currency;
 
+    // Overage (BP-02 step 3): the price of each unit used above a limit, in the plan's currency; none when null
+    @Column(name = "overage_per_client", precision = 19, scale = 4)
+    private BigDecimal overagePerClient;
+    @Column(name = "overage_per_loan", precision = 19, scale = 4)
+    private BigDecimal overagePerLoan;
+    @Column(name = "overage_per_sms", precision = 19, scale = 4)
+    private BigDecimal overagePerSms;
+    @Column(name = "overage_per_mb", precision = 19, scale = 4)
+    private BigDecimal overagePerMb;
+    @Column(name = "overage_per_1000_api_calls", precision = 19, scale = 4)
+    private BigDecimal overagePer1000ApiCalls;
+
     /** Feature codes a tenant on this plan may switch on (FR-TEN-06). */
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "subscription_plan_features", joinColumns = @JoinColumn(name = "plan_id"))

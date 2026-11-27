@@ -35,4 +35,9 @@ public class TenantBilling extends BaseEntity<UUID> {
     private Integer graceDays = 14;
     @Column(name = "billing_email", length = 150)
     private String billingEmail;
+    /** A downgrade waits for the next billing month (BP-02 step 4). */
+    @Column(name = "pending_plan_code", length = 30)
+    private String pendingPlanCode;
+    @Column(name = "pending_plan_from")
+    private java.time.LocalDate pendingPlanFrom;
 }

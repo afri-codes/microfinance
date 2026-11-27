@@ -209,6 +209,14 @@ public class MfaService {
         challengeRepository.deleteExpired(LocalDateTime.now().minusHours(1));
     }
 
+    /** A current authenticator-app code of a user who has the app set up (step-up re-authentication, BP-04). */
+    @Transactional
+    public boolean checkAuthenticatorCode(UUID userId, String code) {
+        UserMfa mfa = mfaRepository.findByUserId(userId).orElse(null);
+        String given = code == null ? "" : code.trim().replace(" ", "");
+        return mfa != null && mfa.isTotpEnabled() && totp(mfa, mfa.getTotpSecret(), given);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private boolean totp(UserMfa mfa, String secret, String code) {

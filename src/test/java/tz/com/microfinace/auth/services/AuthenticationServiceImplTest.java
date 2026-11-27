@@ -40,7 +40,10 @@ class AuthenticationServiceImplTest {
     @Mock PasswordResetTokenRepository passwordResetTokenRepository;
     @Mock LoginAttemptRepository loginAttemptRepository;
     @Mock PasswordEncoder passwordEncoder;
-    @Mock JwtIssuer jwtIssuer;
+    @Mock AccessTokenIssuer jwtIssuer;
+    @Mock tz.com.microfinace.auth.repositories.PasswordHistoryRepository passwordHistoryRepository;
+    @Mock org.springframework.context.ApplicationEventPublisher events;
+    @Mock tz.com.microfinace.fieldOps.services.OrgUnitDirectory orgUnits;
     @Mock RefreshTokenService refreshTokenService;
     @Mock AccountNotifier accountNotifier;
     @Mock TenantService tenantService;
@@ -55,7 +58,8 @@ class AuthenticationServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new AuthenticationServiceImpl(userRepository, passwordResetTokenRepository, loginAttemptRepository, passwordEncoder,
-                jwtIssuer, refreshTokenService, tokenProperties, accountNotifier, tenantService, mock(tz.com.microfinace.audit.services.AuditService.class), mfaService);
+                refreshTokenService, tokenProperties, accountNotifier, tenantService, mock(tz.com.microfinace.audit.services.AuditService.class), mfaService,
+                passwordHistoryRepository, jwtIssuer, events, orgUnits);
         ReflectionTestUtils.setField(service, "maxAttempts", 5);
         ReflectionTestUtils.setField(service, "passwordExpiryDays", 90L);
         Permission createCustomer = Permission.builder().code("CREATE_CUSTOMER").scope(PermissionScope.TENANT).build();
@@ -119,15 +123,45 @@ class AuthenticationServiceImplTest {
 
         LoginResponse response = service.authenticate(login("asha@mwanga.example", "right"));
 
-        ArgumentCaptor<UserInfo> claims = ArgumentCaptor.forClass(UserInfo.class);
+        ArgumentCaptor<AccessTokenIssuer.Claims> claims = ArgumentCaptor.forClass(AccessTokenIssuer.Claims.class);
         verify(jwtIssuer).issue(claims.capture(), any());
-        assertThat(claims.getValue().getCompanyId()).isEqualTo(tenantId.toString());
-        assertThat(claims.getValue().getCompanyBranchId()).isEqualTo(branchId.toString());
-        assertThat(claims.getValue().getPermissions()).containsExactly("CREATE_CUSTOMER", "VIEW_LOANS");
+        assertThat(claims.getValue().tenantId()).isEqualTo(tenantId.toString());
+        assertThat(claims.getValue().branchId()).isEqualTo(branchId.toString());
+        assertThat(claims.getValue().permissions()).containsExactly("CREATE_CUSTOMER", "VIEW_LOANS");
+        assertThat(claims.getValue().roles()).containsExactly("LOAN_OFFICER");
+        assertThat(claims.getValue().locale()).as("tenant without settings: English").isEqualTo("en");
+        verify(events).publishEvent(any(UserAccessEvent.class));
         assertThat(response.getTenantId()).isEqualTo(tenantId.toString());
         assertThat(response.getRefreshToken()).isEqualTo("raw-refresh");
         verify(loginAttemptRepository).deleteByUserName("asha@mwanga.example");
         assertThat(user.getLastLogin()).isNotNull();
+    }
+
+    @Test
+    void signInFromOutsideTheAllowedNetworkIsRefused() {
+        user.setAllowedIps("10.20.0.0/16, 196.41.32.7");
+        when(userRepository.findByEmailIgnoreCase("asha@mwanga.example")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("right", "HASH")).thenReturn(true);
+        when(tenantService.getTenant(tenantId)).thenReturn(tenant(TenantStatus.ACTIVE));
+        LoginRequest outside = login("asha@mwanga.example", "right");
+        outside.setIp("41.59.1.1");
+        assertThatThrownBy(() -> service.authenticate(outside)).hasMessageContaining("not allowed from this network");
+        verifyNoInteractions(refreshTokenService);
+    }
+
+    @Test
+    void aRecentPasswordCannotBeReused() {
+        when(passwordEncoder.matches("Old-Passw0rd!x", "HASH")).thenReturn(false);
+        when(passwordEncoder.matches("Old-Passw0rd!x", "OLD-HASH")).thenReturn(true);
+        tz.com.microfinace.auth.entities.PasswordHistory old = new tz.com.microfinace.auth.entities.PasswordHistory();
+        old.setPasswordHash("OLD-HASH");
+        when(passwordHistoryRepository.findByUserIdOrderByCreatedAtDesc(eq(user.getId()), any())).thenReturn(List.of(old));
+        when(userRepository.findById(user.getId())).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("current", "HASH")).thenReturn(true);
+        tz.com.microfinace.auth.dto.PasswordChangeDto change = new tz.com.microfinace.auth.dto.PasswordChangeDto();
+        change.setOldPassword("current");
+        change.setNewPassword("Old-Passw0rd!x");
+        assertThatThrownBy(() -> service.doChangePassword(change, user.getId())).hasMessageContaining("not used for your last 5");
     }
 
     @Test

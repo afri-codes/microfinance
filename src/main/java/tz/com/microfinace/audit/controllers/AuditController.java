@@ -1,5 +1,7 @@
 package tz.com.microfinace.audit.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -27,6 +29,7 @@ import java.util.UUID;
 @RequestMapping("/api/audit")
 public class AuditController {
     private final AuditService auditService;
+    private final tz.com.microfinace.audit.services.DailyReviewService dailyReviewService;
     private final ApiResponseUtil apiResponseUtil;
     private final AuthDetailsExtractor authDetailsExtractor;
 
@@ -46,6 +49,7 @@ public class AuditController {
     }
 
     @Operation(summary = "Timeline export", description = "Every record of one entity, oldest first, as CSV; the export is audited")
+    @RequiresStepUp
     @Permission(name = "Export Audit Timeline", code = "EXPORT_AUDIT_TIMELINE")
     @GetMapping(value = "/timeline/export", produces = "text/csv")
     public ResponseEntity<String> timeline(@RequestParam String entityType, @RequestParam String entityId,
@@ -60,6 +64,29 @@ public class AuditController {
     @GetMapping("/verify")
     public ResponseEntity<?> verify(@RequestParam(required = false) UUID tenantId, Authentication authentication) {
         return apiResponseUtil.getResponse(auditService.verify(tenantId, ctx(authentication)), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Daily security review", description = "One day's privileged actions, failed sign-ins, overrides and after-hours activity, and its sign-off (BP-41)")
+    @Permission(name = "View Daily Security Review", code = "VIEW_DAILY_SECURITY_REVIEW")
+    @GetMapping("/daily-review")
+    public ResponseEntity<?> dailyReview(@RequestParam @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate date,
+                                         Authentication authentication) {
+        return apiResponseUtil.getResponse(dailyReviewService.review(date, ctx(authentication)), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Days not yet reviewed", description = "Within the last N days (default 30)")
+    @Permission(name = "View Unreviewed Security Days", code = "VIEW_UNREVIEWED_SECURITY_DAYS")
+    @GetMapping("/daily-review/unreviewed")
+    public ResponseEntity<?> unreviewed(@RequestParam(defaultValue = "30") int days, Authentication authentication) {
+        return apiResponseUtil.getResponse(dailyReviewService.unreviewed(Math.min(days, 366), ctx(authentication)), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Sign off a day's security review", description = "Findings are required when the day had anything to review")
+    @Permission(name = "Sign Off Daily Security Review", code = "SIGN_OFF_DAILY_SECURITY_REVIEW")
+    @PostMapping("/daily-review/{date}/sign-off")
+    public ResponseEntity<?> signOff(@PathVariable @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate date,
+                                     @RequestBody(required = false) tz.com.microfinace.audit.services.DailyReviewService.SignOff body, Authentication authentication) {
+        return apiResponseUtil.getResponse(dailyReviewService.signOff(date, body, ctx(authentication)), ResponseEnum.SUCCESS);
     }
 
     private AuthContext ctx(Authentication authentication) {

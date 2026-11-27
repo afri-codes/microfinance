@@ -1,6 +1,5 @@
 package tz.com.microfinace.auth.services;
 
-import afriSecurity.security.JwtIssuer;
 import afriSecurity.security.dto.UserInfo;
 import afriUtils.enums.ResponseEnum;
 import afriUtils.responses.AfriException;
@@ -16,6 +15,10 @@ import tz.com.microfinace.auth.AuthTokenProperties;
 import tz.com.microfinace.auth.dto.*;
 import tz.com.microfinace.auth.entities.*;
 import tz.com.microfinace.auth.repositories.LoginAttemptRepository;
+import tz.com.microfinace.auth.repositories.PasswordHistoryRepository;
+import tz.com.microfinace.fieldOps.services.OrgUnitDirectory;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageRequest;
 import tz.com.microfinace.auth.repositories.PasswordResetTokenRepository;
 import tz.com.microfinace.auth.repositories.UserRepository;
 import tz.com.microfinace.tenant.entities.TenantStatus;
@@ -45,13 +48,18 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final LoginAttemptRepository loginAttemptRepository;
     private final PasswordEncoder passwordEncoder;
-    private final JwtIssuer jwtIssuer;
     private final RefreshTokenService refreshTokenService;
     private final AuthTokenProperties tokenProperties;
     private final AccountNotifier accountNotifier;
     private final TenantService tenantService;
     private final AuditService auditService;
     private final MfaService mfaService;
+    private final PasswordHistoryRepository passwordHistoryRepository;
+    private final AccessTokenIssuer accessTokenIssuer;
+    private final ApplicationEventPublisher events;
+    private final OrgUnitDirectory orgUnits;
+    @Value("${auth.password.history:5}")
+    private int passwordHistory = 5;
 
     @Value("${uaa.logingmaxattempts:5}")
     private int maxAttempts;
@@ -90,6 +98,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         if (isPasswordExpired(user)) {
             throw new AfriException("Your password has expired. Please reset it.", ResponseEnum.AUTH_ERROR);
         }
+        AccessRestrictions.check(user.getAllowedIps(), user.getLoginHours(), loginRequest.getIp(), zone(user));
         if (mfaService.required(user)) {
             MfaService.Challenge c = mfaService.start(user, loginRequest.getIp());
             log.info("User {} passed the password step; {} code required", user.getId(), c.method());
@@ -107,6 +116,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         user.setLastLogin(LocalDateTime.now());
         userRepository.save(user);
         log.info("User {} signed in", user.getId());
+        events.publishEvent(new UserAccessEvent(UserAccessEvent.Type.USER_LOGIN_SUCCESS, user.getTenantId(), user.getId(), user.getEmail(), null));
         return buildLoginResponse(user, refreshTokenService.issueForLogin(user.getId()));
     }
 
@@ -126,6 +136,13 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         if (blocked == null) {
             try {
                 preLoginChecks(email);
+            } catch (AfriException e) {
+                blocked = e.getMessage();
+            }
+        }
+        if (blocked == null) {
+            try {
+                AccessRestrictions.check(user.getAllowedIps(), user.getLoginHours(), ip, zone(user));
             } catch (AfriException e) {
                 blocked = e.getMessage();
             }
@@ -300,6 +317,9 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         if (attempt.getAttempts() >= maxAttempts) {
             attempt.setLockoutUntil(LocalDateTime.now().plusMinutes(5L + 5L * attempt.getRound()));
             log.warn("Sign-in for {} locked after {} failed attempts", email, attempt.getAttempts());
+            String detail = attempt.getAttempts() + " failed attempts";
+            userRepository.findByEmailIgnoreCase(email).ifPresent(u -> events.publishEvent(new UserAccessEvent(UserAccessEvent.Type.USER_LOCKED,
+                    u.getTenantId(), u.getId(), u.getEmail(), detail)));
         }
         loginAttemptRepository.save(attempt);
     }
@@ -312,8 +332,39 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         if (user.getTenantId() != null) {
             TenantStatus status = tenantStatus(user.getTenantId());
             if (status != TenantStatus.ACTIVE) return "Your institution's account is " + status.name().toLowerCase(Locale.ROOT);
+            if (user.getBranchId() != null) {
+                try {
+                    orgUnits.requireActiveUnit(user.getTenantId(), user.getBranchId());
+                } catch (AfriException e) {
+                    return "Your branch is not active";
+                }
+            }
         }
         return null;
+    }
+
+    private ZoneId zone(User user) {
+        if (user.getTenantId() != null) {
+            try {
+                String tz = tenantService.getSettings(user.getTenantId()).getTimeZone();
+                if (tz != null && !tz.isBlank()) return ZoneId.of(tz);
+            } catch (RuntimeException ignored) {
+                // no settings: the server's zone
+            }
+        }
+        return ZoneId.systemDefault();
+    }
+
+    private String locale(User user) {
+        if (user.getLocale() != null && !user.getLocale().isBlank()) return user.getLocale();
+        if (user.getTenantId() != null) {
+            try {
+                return tenantService.getSettings(user.getTenantId()).getLocaleDefault();
+            } catch (RuntimeException ignored) {
+                // no settings
+            }
+        }
+        return "en";
     }
 
     private TenantStatus tenantStatus(UUID tenantId) {
@@ -352,8 +403,23 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         log.info("User {} activated", user.getId());
     }
 
+    /** Refuses a password used among the last {@code auth.password.history} ones (BP-04 4c), then records it. */
     private void setPassword(User user, String rawPassword) {
+        if (user.getId() != null && passwordHistory > 0) {
+            boolean reused = (user.getPassword() != null && passwordEncoder.matches(rawPassword, user.getPassword()))
+                    || passwordHistoryRepository.findByUserIdOrderByCreatedAtDesc(user.getId(), PageRequest.of(0, passwordHistory)).stream()
+                    .anyMatch(h -> passwordEncoder.matches(rawPassword, h.getPasswordHash()));
+            if (reused) {
+                throw new AfriException("Choose a password you have not used for your last " + passwordHistory + " passwords", ResponseEnum.VALIDATION_ERROR);
+            }
+        }
         user.setPassword(passwordEncoder.encode(rawPassword));
+        if (user.getId() != null) {
+            PasswordHistory h = new PasswordHistory();
+            h.setUserId(user.getId());
+            h.setPasswordHash(user.getPassword());
+            passwordHistoryRepository.save(h);
+        }
         user.setPassChange(Objects.requireNonNullElse(user.getPassChange(), 0) + 1);
         user.setLastPassChangeAt(LocalDateTime.now());
     }
@@ -381,7 +447,9 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 .build();
         ZoneId zone = ZoneId.systemDefault();
         return LoginResponse.builder()
-                .accessToken(jwtIssuer.issue(userInfo, expireTime))
+                .accessToken(accessTokenIssuer.issue(new AccessTokenIssuer.Claims(user.getId(), user.getEmail(), user.getName(), userInfo.getType(),
+                        userInfo.getCategory(), tenantId, branchId, user.getRoles().stream().map(Role::getRoleName).filter(Objects::nonNull).sorted().toList(),
+                        permissions, locale(user)), expireTime))
                 .expireAt(OffsetDateTime.ofInstant(expireTime, zone))
                 .expiresIn(tokenProperties.getAccessTokenMinutes() * 60)
                 .refreshToken(refresh.rawToken())

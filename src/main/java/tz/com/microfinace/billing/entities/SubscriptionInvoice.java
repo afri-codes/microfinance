@@ -34,6 +34,14 @@ public class SubscriptionInvoice extends BaseEntity<UUID> {
     private String planCode;
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;
+    /** The plan fee; amount = base + overage. */
+    @Column(name = "base_amount", precision = 19, scale = 4)
+    private BigDecimal baseAmount;
+    @Column(name = "overage_amount", precision = 19, scale = 4)
+    private BigDecimal overageAmount;
+    /** Each overage line: resource, units above the limit, unit price, amount. */
+    @Column(name = "overage_detail", length = 2000)
+    private String overageDetail;
     @Column(nullable = false, length = 3)
     private String currency;
     @Column(name = "usage_id")

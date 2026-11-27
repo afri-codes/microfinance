@@ -1,5 +1,7 @@
 package tz.com.microfinace.reporting.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -103,6 +105,7 @@ public class RegulatoryController {
     }
 
     @Operation(summary = "Export", description = "format XML (default), CSV or PDF")
+    @RequiresStepUp
     @Permission(name = "Export Regulatory Return", code = "EXPORT_REGULATORY_RETURN")
     @GetMapping("/returns/{id}/export")
     public ResponseEntity<byte[]> export(@PathVariable UUID id, @RequestParam(required = false) RegulatoryReturn.Format format, Authentication a) {

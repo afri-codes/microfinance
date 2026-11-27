@@ -17,6 +17,7 @@ import tz.com.microfinace.tenant.dto.*;
 import tz.com.microfinace.tenant.entities.RequestStatus;
 import tz.com.microfinace.tenant.entities.StatusAction;
 import tz.com.microfinace.tenant.entities.TenantStatus;
+import tz.com.microfinace.tenant.services.TenantExitService;
 import tz.com.microfinace.tenant.services.TenantService;
 
 import java.util.UUID;
@@ -30,6 +31,8 @@ public class TenantController {
     private final TenantService tenantService;
     private final ApiResponseUtil apiResponseUtil;
     private final AuthDetailsExtractor authDetailsExtractor;
+    private final TenantExitService tenantExitService;
+    private final tz.com.microfinace.tenant.services.CustomDomains customDomains;
 
     @Operation(summary = "Create a tenant (maker)", description = "The tenant stays PENDING until a different platform admin activates it")
     @Permission(name = "Create Tenant", code = "CREATE_TENANT")
@@ -85,6 +88,64 @@ public class TenantController {
                                               Authentication authentication) {
         return apiResponseUtil.getResponse(tenantService.requestStatusChange(id, StatusAction.REACTIVATE, request.getReason(),
                 authDetailsExtractor.getUserId(authentication)), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Request termination (maker)", description = "Takes effect when a different platform admin approves: sessions end, "
+            + "all data is exported for the institution, kept for the retention period, then purged with a certificate (BP-02 step 8)")
+    @Permission(name = "Terminate Tenant", code = "TERMINATE_TENANT")
+    @PostMapping("/{id}/terminate")
+    public ResponseEntity<?> terminateTenant(@PathVariable UUID id, @RequestBody @Valid StatusChangeRequest request,
+                                             Authentication authentication) {
+        return apiResponseUtil.getResponse(tenantService.requestStatusChange(id, StatusAction.TERMINATE, request.getReason(),
+                authDetailsExtractor.getUserId(authentication)), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "A terminated institution's exit", description = "Export file, its SHA-256, purge date and, after the purge, the certificate")
+    @Permission(name = "View Tenant Exit", code = "VIEW_TENANT_EXIT")
+    @GetMapping("/{id}/exit")
+    public ResponseEntity<?> exit(@PathVariable UUID id, Authentication authentication) {
+        return apiResponseUtil.getResponse(tenantExitService.exit(id, ctx(authentication)), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Export a terminated institution's data again")
+    @Permission(name = "Export Tenant Exit Data", code = "EXPORT_TENANT_EXIT_DATA")
+    @PostMapping("/{id}/exit/export")
+    public ResponseEntity<?> reexport(@PathVariable UUID id, Authentication authentication) {
+        return apiResponseUtil.getResponse(tenantExitService.reexport(id, ctx(authentication)), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Download the exit export (zip)")
+    @Permission(name = "Download Tenant Exit Export", code = "DOWNLOAD_TENANT_EXIT_EXPORT")
+    @tz.com.microfinace.auth.services.RequiresStepUp
+    @GetMapping(value = "/{id}/exit/export/file", produces = "application/zip")
+    public ResponseEntity<org.springframework.core.io.Resource> exportFile(@PathVariable UUID id, Authentication authentication) {
+        java.nio.file.Path file = tenantExitService.exportFile(id, ctx(authentication));
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"" + file.getFileName() + "\"")
+                .body(new org.springframework.core.io.FileSystemResource(file));
+    }
+
+    @Operation(summary = "Custom domain status", description = "The TXT record to publish (name and value) and whether it was verified (BP-01 step 7)")
+    @Permission(name = "View Tenant Domain", code = "VIEW_TENANT_DOMAIN")
+    @GetMapping("/{id}/domain")
+    public ResponseEntity<?> domain(@PathVariable UUID id, Authentication authentication) {
+        ctx(authentication);
+        return apiResponseUtil.getResponse(customDomains.status(id), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Verify the custom domain", description = "Looks up the TXT record; once verified the ingress issues the TLS certificate")
+    @Permission(name = "Verify Tenant Domain", code = "VERIFY_TENANT_DOMAIN")
+    @PostMapping("/{id}/domain/verify")
+    public ResponseEntity<?> verifyDomain(@PathVariable UUID id, Authentication authentication) {
+        ctx(authentication);
+        return apiResponseUtil.getResponse(customDomains.verify(id), ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Verified custom domains", description = "For the ingress and certificate automation")
+    @Permission(name = "List Verified Domains", code = "LIST_VERIFIED_DOMAINS")
+    @GetMapping("/domains/verified")
+    public ResponseEntity<?> verifiedDomains(Authentication authentication) {
+        ctx(authentication);
+        return apiResponseUtil.getResponse(customDomains.verifiedDomains(), ResponseEnum.SUCCESS);
     }
 
     @Operation(summary = "List suspension and reactivation requests", description = "status=PENDING_APPROVAL for the approval inbox")
@@ -153,5 +214,9 @@ public class TenantController {
     @PutMapping("/{id}/features")
     public ResponseEntity<?> setFeature(@PathVariable UUID id, @RequestBody @Valid FeatureToggleRequest request) {
         return apiResponseUtil.getResponse(tenantService.setFeature(id, request), ResponseEnum.SUCCESS);
+    }
+
+    private tz.com.microfinace.auth.services.AuthContext ctx(Authentication authentication) {
+        return tz.com.microfinace.auth.services.AuthContext.of(authentication, authDetailsExtractor);
     }
 }

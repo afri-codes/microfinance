@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tz.com.microfinace.auth.dto.AccessChangeDto;
@@ -39,6 +40,7 @@ public class UserServiceImpl implements UserService {
     private final OrgUnitDirectory orgUnitDirectory;
     private final MfaService mfaService;
     private final TenantService tenantService;
+    private final ApplicationEventPublisher events;
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private AuthInitializer authInitializer;
@@ -153,6 +155,7 @@ public class UserServiceImpl implements UserService {
         user.setIsLocked(true);
         user.setUpdatedBy(ctx.userId());
         refreshTokenService.revokeAllForUser(userId, "ACCOUNT_LOCKED");
+        events.publishEvent(new UserAccessEvent(UserAccessEvent.Type.USER_ACCESS_REVOKED, user.getTenantId(), userId, user.getEmail(), "ACCOUNT_LOCKED"));
         log.info("User {} locked by {}", userId, ctx.userId());
         return UserResponse.from(userRepository.save(user));
     }
@@ -164,6 +167,19 @@ public class UserServiceImpl implements UserService {
         user.setIsLocked(false);
         user.setUpdatedBy(ctx.userId());
         log.info("User {} unlocked by {}", userId, ctx.userId());
+        return UserResponse.from(userRepository.save(user));
+    }
+
+    @Override
+    @Transactional
+    public UserResponse setAccessRestrictions(UUID userId, String allowedIps, String loginHours, String locale, AuthContext ctx) {
+        AccessRestrictions.validate(allowedIps, loginHours);
+        User user = find(userId, ctx);
+        user.setAllowedIps(allowedIps == null || allowedIps.isBlank() ? null : allowedIps.trim());
+        user.setLoginHours(loginHours == null || loginHours.isBlank() ? null : loginHours.trim());
+        if (locale != null) user.setLocale(locale.isBlank() ? null : locale.trim().toLowerCase(java.util.Locale.ROOT));
+        user.setUpdatedBy(ctx.userId());
+        log.info("Access restrictions of user {} set by {}: ips={}, hours={}", userId, ctx.userId(), user.getAllowedIps(), user.getLoginHours());
         return UserResponse.from(userRepository.save(user));
     }
 
@@ -185,6 +201,7 @@ public class UserServiceImpl implements UserService {
         user.setDeletedAt(LocalDateTime.now());
         user.setUpdatedBy(ctx.userId());
         refreshTokenService.revokeAllForUser(userId, "ACCOUNT_DELETED");
+        events.publishEvent(new UserAccessEvent(UserAccessEvent.Type.USER_ACCESS_REVOKED, user.getTenantId(), userId, user.getEmail(), "ACCOUNT_DELETED"));
         log.info("User {} deleted by {}", userId, ctx.userId());
         return UserResponse.from(userRepository.save(user));
     }

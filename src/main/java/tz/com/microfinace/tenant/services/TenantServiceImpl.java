@@ -161,16 +161,19 @@ public class TenantServiceImpl implements TenantService {
         request.decide(userId, approve, LocalDateTime.now(clock));
         if (approve) {
             Tenant tenant = request.getTenant();
-            if (request.getAction() == StatusAction.SUSPEND) {
-                tenant.suspend(request.getReason());
-            } else {
-                tenant.reactivate();
+            switch (request.getAction()) {
+                case SUSPEND -> tenant.suspend(request.getReason());
+                case REACTIVATE -> tenant.reactivate();
+                case TERMINATE -> tenant.terminate(request.getReason());
             }
             tenant.setUpdatedBy(userId);
             tenantRepository.save(tenant);
             log.info("Tenant {} {} (request {}, approved by {})", tenant.getCode(), tenant.getStatus(), requestId, userId);
-            publish(request.getAction() == StatusAction.SUSPEND ? TenantLifecycleEvent.Type.SUSPENDED
-                    : TenantLifecycleEvent.Type.REACTIVATED, tenant, userId);
+            publish(switch (request.getAction()) {
+                case SUSPEND -> TenantLifecycleEvent.Type.SUSPENDED;
+                case REACTIVATE -> TenantLifecycleEvent.Type.REACTIVATED;
+                case TERMINATE -> TenantLifecycleEvent.Type.TERMINATED;
+            }, tenant, userId);
         }
         return TenantStatusRequestResponse.from(statusRequestRepository.save(request));
     }
@@ -298,7 +301,12 @@ public class TenantServiceImpl implements TenantService {
         target.setSecondaryColor(b.getSecondaryColor());
         target.setSmsSenderId(b.getSmsSenderId());
         target.setEmailFrom(b.getEmailFrom());
-        target.setCustomDomain(b.getCustomDomain() == null || b.getCustomDomain().isBlank() ? null : b.getCustomDomain());
+        String domain = b.getCustomDomain() == null || b.getCustomDomain().isBlank() ? null : b.getCustomDomain().trim().toLowerCase(Locale.ROOT);
+        if (!Objects.equals(domain, target.getCustomDomain())) {
+            target.setDomainVerifiedAt(null);
+            target.setDomainVerificationToken(domain == null ? null : tz.com.microfinace.auth.services.SecureTokens.newToken().substring(0, 32));
+        }
+        target.setCustomDomain(domain);
     }
 
     private void publish(TenantLifecycleEvent.Type type, Tenant tenant, UUID actorId) {

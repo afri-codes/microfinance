@@ -1,5 +1,7 @@
 package tz.com.microfinace.accounting.controllers;
 
+import tz.com.microfinace.auth.services.RequiresStepUp;
+
 import afriSecurity.annotations.Permission;
 import afriSecurity.security.AuthDetailsExtractor;
 import afriUtils.enums.ResponseEnum;
@@ -73,6 +75,7 @@ public class JournalController {
     }
 
     @Operation(summary = "Request a reversal", description = "A mirror entry dated today; posted when a different user approves")
+    @RequiresStepUp
     @Permission(name = "Reverse Journal", code = "REVERSE_JOURNAL")
     @PostMapping("/{id}/reverse")
     public ResponseEntity<?> reverse(@PathVariable UUID id, @RequestBody @Valid ReasonRequest request, Authentication authentication) {

@@ -56,6 +56,8 @@ public class PayoutService implements PayoutGate {
     private final PostingService postingService;
     private final GlAccountDirectory glAccounts;
     private final PlatformTransactionManager transactionManager;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.integration.services.ConnectionTester connectionTester;
 
     public record SettingsRequest(String scheme, String endpointUrl, String ourBic, String ourAccount, String ourName, String ourTown, String ourCountry,
                                   BigDecimal matchThreshold, BigDecimal closeMatchThreshold, String sharedSecret) {
@@ -100,6 +102,8 @@ public class PayoutService implements PayoutGate {
         if (s.getCloseMatchThreshold().compareTo(s.getMatchThreshold()) >= 0) throw new AfriException("The close-match threshold is below the match threshold", ResponseEnum.VALIDATION_ERROR);
         if (r.sharedSecret() != null && !r.sharedSecret().isBlank()) secrets.write(tenantId, RailSigner.PROVIDER, Map.of("sharedSecret", r.sharedSecret()));
         s.setUpdatedBy(ctx.userId());
+        // BP-01 step 9: the rail is used only while its endpoint answers; a failed test switches it off, not the institution
+        s.setActive(connectionTester == null || connectionTester.test(tenantId, "payment-rail", s.getEndpointUrl()).isOk());
         return settingsRepository.save(s);
     }
 

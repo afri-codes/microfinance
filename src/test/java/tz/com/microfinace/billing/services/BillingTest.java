@@ -32,6 +32,10 @@ class BillingTest {
     private long clients = 4_999;
     private Billing billing;
 
+    tz.com.microfinace.billing.repositories.ApiUsageDailyRepository apiUsage;
+    tz.com.microfinace.billing.repositories.UsageAlertRepository alerts;
+    tz.com.microfinace.auth.services.AccountNotifier notices;
+
     @BeforeEach
     void setUp() {
         TenantBillingRepository br = mock(TenantBillingRepository.class);
@@ -48,7 +52,10 @@ class BillingTest {
 
         EntityManager em = mock(EntityManager.class);
         when(em.createQuery(anyString(), any(Class.class))).thenAnswer(i -> query(i.getArgument(0)));
-        billing = new Billing(br, ur, ir);
+        apiUsage = mock(tz.com.microfinace.billing.repositories.ApiUsageDailyRepository.class);
+        alerts = mock(tz.com.microfinace.billing.repositories.UsageAlertRepository.class);
+        notices = mock(tz.com.microfinace.auth.services.AccountNotifier.class);
+        billing = new Billing(br, ur, ir, apiUsage, alerts, notices);
         org.springframework.test.util.ReflectionTestUtils.setField(billing, "entityManager", em);
     }
 
@@ -56,7 +63,7 @@ class BillingTest {
     private TypedQuery<Object> query(String jpql) {
         TypedQuery<Object> q = mock(TypedQuery.class);
         when(q.setParameter(anyString(), any())).thenReturn(q);
-        Object result = jpql.startsWith("select p.code") ? new Object[]{"STARTER", "Starter", new BigDecimal("300000"), "TZS", 5_000, 10_000, 5, 25, 20_000, 5_120}
+        Object result = jpql.startsWith("select p.code") ? new Object[]{"STARTER", "Starter", new BigDecimal("300000"), "TZS", 5_000, 10_000, 5, 25, 20_000, 5_120, 1_000, new BigDecimal("50"), null, new BigDecimal("30"), null, new BigDecimal("2000")}
                 : jpql.contains("from Customer") ? clients : 0L;
         when(q.getSingleResult()).thenAnswer(x -> result instanceof Long ? clients(jpql) : result);
         when(q.getResultList()).thenAnswer(x -> List.of(result));
@@ -106,5 +113,28 @@ class BillingTest {
         billing.decideVoid(i.getId(), false, controller);
         billing.recordPayment(i.getId(), new Billing.Payment(LocalDate.now(), "NMB-77812"), finance);
         assertThat(billing.computeStanding(tenantId, due.plusDays(15)).state()).isEqualTo(Billing.State.ACTIVE);
+    }
+
+    @Test
+    void overageChargesUnitsAboveEachLimitAndApiCallsAboveTheDailyAllowance() {
+        UUID t = UUID.randomUUID();
+        Billing.Plan plan = billing.plan(t);
+        UsageRecord u = new UsageRecord();
+        u.setClients(5_100L);
+        u.setActiveLoans(20_000L);  // above the limit but the plan has no loan overage price
+        u.setSmsSent(20_500L);
+        u.setStorageMb(100L);
+        java.time.YearMonth month = java.time.YearMonth.of(2026, 10);
+        tz.com.microfinace.billing.entities.ApiUsageDaily d1 = new tz.com.microfinace.billing.entities.ApiUsageDaily();
+        d1.setCalls(1_500);
+        tz.com.microfinace.billing.entities.ApiUsageDaily d2 = new tz.com.microfinace.billing.entities.ApiUsageDaily();
+        d2.setCalls(900);
+        when(apiUsage.findByTenantIdAndUsageDateBetween(eq(t), any(), any())).thenReturn(List.of(d1, d2));
+
+        Billing.OverageCharge o = billing.overage(t, plan, u, month);
+
+        // 100 clients x 50 + 500 SMS x 30 + 500 API calls at 2,000 per 1,000
+        assertThat(o.amount()).isEqualByComparingTo("21000");
+        assertThat(o.detail()).hasSize(3).anySatisfy(line -> assertThat(line).startsWith("clients: 100 above 5000"));
     }
 }

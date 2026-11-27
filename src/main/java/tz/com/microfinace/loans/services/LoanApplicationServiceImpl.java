@@ -93,6 +93,8 @@ public class LoanApplicationServiceImpl implements LoanApplicationService {
     private final LoanService loanService;
     private final tz.com.microfinace.accounting.services.GlAccountDirectory glAccounts;
     private final tz.com.microfinace.loans.repositories.LendingRulesRepository rulesRepository;
+    @org.springframework.beans.factory.annotation.Value("${loans.guarantor.exposure-multiple:3}")
+    private int exposureMultiple = 3;
     /** Rail payouts (BP-58); lazy because the payment package reads applications back; absent in unit tests. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
@@ -730,9 +732,40 @@ public class LoanApplicationServiceImpl implements LoanApplicationService {
         if (!GUARANTEE_OPEN.contains(a.getStatus())) throw new AfriException("The application is " + a.getStatus(), ResponseEnum.VALIDATION_ERROR);
         Guarantor g = a.getGuarantors().stream().filter(x -> customerId.equals(x.getCustomerId())).findFirst()
                 .orElseThrow(() -> new AfriException("You are not a guarantor of this application", ResponseEnum.FORBIDDEN));
+        if (accept && !Boolean.TRUE.equals(g.getAccepted())) {
+            String problem = exposureProblem(tenantId, g, a.getCurrency());
+            if (problem != null) throw new AfriException(problem, ResponseEnum.VALIDATION_ERROR);
+        }
         g.setAccepted(accept);
         applicationRepository.save(a);
         log.info("Guarantor {} {} application {}", customerId, accept ? "accepted" : "declined", a.getApplicationNo());
+    }
+
+    /**
+     * BP-19 step 6: what a guarantor who is a customer guarantees across all live loans, plus this guarantee, may not
+     * exceed {@code loans.guarantor.exposure-multiple} times their savings. Checked when the guarantee is accepted on any
+     * channel and again at each stage of the application, so the staff path is held to the same limit as self-service.
+     */
+    List<String> guarantorExposureProblems(LoanApplication a) {
+        List<String> out = new ArrayList<>();
+        for (Guarantor g : a.getGuarantors()) {
+            if (!Boolean.TRUE.equals(g.getAccepted())) continue;
+            String p = exposureProblem(a.getTenantId(), g, a.getCurrency());
+            if (p != null) out.add(p);
+        }
+        return out;
+    }
+
+    private String exposureProblem(UUID tenantId, Guarantor g, String currency) {
+        if (g.getCustomerId() == null || g.getGuaranteedAmount() == null || exposureMultiple <= 0) return null;
+        BigDecimal elsewhere = guaranteeExposure(tenantId, g.getCustomerId());
+        // an acceptance already counted in "elsewhere" for this application is not counted twice
+        BigDecimal after = Boolean.TRUE.equals(g.getAccepted()) ? elsewhere : elsewhere.add(g.getGuaranteedAmount());
+        BigDecimal saved = savingsDirectory.totalBalance(tenantId, g.getCustomerId(), currency);
+        BigDecimal limit = (saved == null ? BigDecimal.ZERO : saved).multiply(BigDecimal.valueOf(exposureMultiple));
+        if (after.compareTo(limit) <= 0) return null;
+        return "a guarantor would guarantee " + after.toPlainString() + " in total, above their limit of " + limit.toPlainString()
+                + " (" + exposureMultiple + " times their savings)";
     }
 
     /** What it takes today to settle the loan a top-up refinances; zero for an ordinary application. */
@@ -859,6 +892,7 @@ public class LoanApplicationServiceImpl implements LoanApplicationService {
         if (t.getGuarantorsRequired() != null && accepted < t.getGuarantorsRequired()) {
             open.add(accepted + " of " + t.getGuarantorsRequired() + " required guarantor(s) have accepted");
         }
+        open.addAll(guarantorExposureProblems(a));
         if ("APPROVE".equals(stage) && FieldVerificationService.PENDING.equals(a.getFieldVerification())) open.add("the field verification visit is not reported yet");
         CollateralGate.Cover cover = collateralGate == null ? null : collateralGate.cover(a.getTenantId(), a.getId(), a.getAmount());
         if (cover != null) open.addAll(cover.problems());

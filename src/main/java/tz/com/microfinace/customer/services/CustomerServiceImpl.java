@@ -305,6 +305,13 @@ public class CustomerServiceImpl implements CustomerService {
 
     @Override
     @Transactional(readOnly = true)
+    public ProfileCompleteness.Score completeness(UUID tenantId, UUID customerId) {
+        return ProfileCompleteness.of(customerRepository.findByIdAndTenantId(customerId, tenantId)
+                .orElseThrow(() -> new AfriException("Customer not found", ResponseEnum.NOT_FOUND)));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public CustomerKycView getForKyc(UUID tenantId, UUID customerId) {
         Customer c = customerRepository.findByIdAndTenantId(customerId, tenantId)
                 .orElseThrow(() -> new AfriException("Customer not found", ResponseEnum.NOT_FOUND));

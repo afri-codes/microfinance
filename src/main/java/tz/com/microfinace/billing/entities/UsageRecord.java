@@ -34,4 +34,7 @@ public class UsageRecord extends BaseEntity<UUID> {
     private Long smsSent;
     @Column(name = "storage_mb", nullable = false)
     private Long storageMb;
+    /** API calls in the month (BP-02 step 1), from the daily meter. */
+    @Column(name = "api_calls")
+    private Long apiCalls;
 }

@@ -48,6 +48,9 @@ public class Billing implements PlanAllowance {
     private final TenantBillingRepository billingRepository;
     private final UsageRecordRepository usageRepository;
     private final SubscriptionInvoiceRepository invoiceRepository;
+    private final tz.com.microfinace.billing.repositories.ApiUsageDailyRepository apiUsageRepository;
+    private final tz.com.microfinace.billing.repositories.UsageAlertRepository alertRepository;
+    private final tz.com.microfinace.auth.services.AccountNotifier notices;
     @PersistenceContext
     private EntityManager entityManager;
     @Value("${billing.trial-days:30}")
@@ -68,7 +71,10 @@ public class Billing implements PlanAllowance {
     record Cached(Standing standing, long at) {
     }
 
-    public record Plan(String code, String name, BigDecimal price, String currency, Map<Resource, Integer> limits) {
+    public record Overage(BigDecimal perClient, BigDecimal perLoan, BigDecimal perSms, BigDecimal perMb, BigDecimal per1000ApiCalls) {
+    }
+
+    public record Plan(String code, String name, BigDecimal price, String currency, Map<Resource, Integer> limits, Integer apiCallsPerDay, Overage overage) {
     }
 
     public record Usage(Map<Resource, Long> used, Map<Resource, Integer> limits) {
@@ -131,13 +137,15 @@ public class Billing implements PlanAllowance {
     }
 
     Plan plan(UUID tenantId) {
-        Object[] p = entityManager.createQuery("select p.code, p.name, p.price, p.currency, p.maxClients, p.maxLoans, p.maxBranches, p.maxUsers, p.maxSmsPerMonth, p.maxStorageMb"
+        Object[] p = entityManager.createQuery("select p.code, p.name, p.price, p.currency, p.maxClients, p.maxLoans, p.maxBranches, p.maxUsers, p.maxSmsPerMonth, p.maxStorageMb,"
+                        + " p.maxApiCallsPerDay, p.overagePerClient, p.overagePerLoan, p.overagePerSms, p.overagePerMb, p.overagePer1000ApiCalls"
                         + " from Tenant t join t.plan p where t.id = :t", Object[].class).setParameter("t", tenantId).getResultList().stream().findFirst()
                 .orElseThrow(() -> new AfriException("Institution not found", ResponseEnum.NOT_FOUND));
         Map<Resource, Integer> limits = new EnumMap<>(Resource.class);
         Resource[] order = {Resource.CLIENTS, Resource.ACTIVE_LOANS, Resource.BRANCHES, Resource.USERS, Resource.SMS_PER_MONTH, Resource.STORAGE_MB};
         for (int i = 0; i < order.length; i++) if (p[4 + i] != null) limits.put(order[i], (Integer) p[4 + i]);
-        return new Plan((String) p[0], (String) p[1], (BigDecimal) p[2], (String) p[3], limits);
+        return new Plan((String) p[0], (String) p[1], (BigDecimal) p[2], (String) p[3], limits, (Integer) p[10],
+                new Overage((BigDecimal) p[11], (BigDecimal) p[12], (BigDecimal) p[13], (BigDecimal) p[14], (BigDecimal) p[15]));
     }
 
     private static String label(Resource r) {
@@ -268,6 +276,7 @@ public class Billing implements PlanAllowance {
                             + " and m.status = tz.com.microfinace.notification.entities.MessageStatus.QUEUED and m.createdAt >= :from and m.createdAt < :to", Long.class)
                     .setParameter("t", tenantId).setParameter("from", m.atDay(1).atStartOfDay()).setParameter("to", m.plusMonths(1).atDay(1).atStartOfDay()).getSingleResult());
             r.setStorageMb(now.used().get(Resource.STORAGE_MB));
+            r.setApiCalls(apiUsageRepository.total(tenantId, m.atDay(1), m.atEndOfMonth()));
             r.setCreatedBy(actorId);
             return usageRepository.save(r);
         });
@@ -280,14 +289,22 @@ public class Billing implements PlanAllowance {
         i.setTenantId(tenantId);
         i.setPeriod(period);
         i.setPlanCode(plan.code());
-        i.setAmount(plan.price());
+        OverageCharge overage = overage(tenantId, plan, u, YearMonth.parse(period));
+        i.setBaseAmount(plan.price());
+        i.setOverageAmount(overage.amount());
+        i.setOverageDetail(overage.detail().isEmpty() ? null : String.join("; ", overage.detail()));
+        i.setAmount(plan.price().add(overage.amount()));
         i.setCurrency(plan.currency());
         i.setUsageId(u.getId());
         i.setIssuedOn(LocalDate.now());
         i.setDueOn(LocalDate.now().plusDays(paymentDays));
         i.setCreatedBy(actorId);
-        log.info("BILLING: invoice for {} {} {}", period, plan.code(), plan.price());
-        return Optional.of(invoiceRepository.save(i));
+        log.info("BILLING: invoice for {} {} {} (overage {})", period, plan.code(), i.getAmount(), overage.amount());
+        SubscriptionInvoice saved = invoiceRepository.save(i);
+        billing.map(TenantBilling::getBillingEmail).ifPresent(to -> notices.sendNotice(to, tenantId, "Invoice " + saved.getInvoiceNo(),
+                "Your invoice " + saved.getInvoiceNo() + " for " + period + " is " + saved.getAmount().toPlainString() + " " + saved.getCurrency()
+                        + ", due on " + saved.getDueOn() + ". The PDF is in your subscription page."));
+        return Optional.of(saved);
     }
 
     @Transactional
@@ -331,6 +348,170 @@ public class Billing implements PlanAllowance {
         return invoiceRepository.save(i);
     }
 
+    // ---------------------------------------------------------------- overage (BP-02 step 3)
+
+    public record OverageCharge(BigDecimal amount, List<String> detail) {
+    }
+
+    /** Units used above each limit, at the plan's overage prices. Month-end counts; API calls above the daily allowance, day by day. */
+    OverageCharge overage(UUID tenantId, Plan plan, UsageRecord u, YearMonth month) {
+        BigDecimal total = BigDecimal.ZERO;
+        List<String> detail = new ArrayList<>();
+        Overage o = plan.overage() == null ? new Overage(null, null, null, null, null) : plan.overage();
+        Object[][] lines = {
+                {"clients", u.getClients(), plan.limits().get(Resource.CLIENTS), o.perClient()},
+                {"active loans", u.getActiveLoans(), plan.limits().get(Resource.ACTIVE_LOANS), o.perLoan()},
+                {"SMS", u.getSmsSent(), plan.limits().get(Resource.SMS_PER_MONTH), o.perSms()},
+                {"MB of files", u.getStorageMb(), plan.limits().get(Resource.STORAGE_MB), o.perMb()}};
+        for (Object[] l : lines) {
+            Long used = (Long) l[1];
+            Integer limit = (Integer) l[2];
+            BigDecimal price = (BigDecimal) l[3];
+            if (used == null || limit == null || price == null || used <= limit) continue;
+            BigDecimal amount = price.multiply(BigDecimal.valueOf(used - limit)).setScale(2, java.math.RoundingMode.HALF_UP);
+            total = total.add(amount);
+            detail.add(l[0] + ": " + (used - limit) + " above " + limit + " at " + price.toPlainString() + " = " + amount.toPlainString());
+        }
+        if (plan.apiCallsPerDay() != null && o.per1000ApiCalls() != null) {
+            long above = apiUsageRepository.findByTenantIdAndUsageDateBetween(tenantId, month.atDay(1), month.atEndOfMonth()).stream()
+                    .mapToLong(d -> Math.max(0, d.getCalls() - plan.apiCallsPerDay())).sum();
+            if (above > 0) {
+                BigDecimal amount = o.per1000ApiCalls().multiply(BigDecimal.valueOf(above)).divide(BigDecimal.valueOf(1000), 2, java.math.RoundingMode.HALF_UP);
+                total = total.add(amount);
+                detail.add("API calls: " + above + " above " + plan.apiCallsPerDay() + " a day at " + o.per1000ApiCalls().toPlainString() + " per 1,000 = " + amount.toPlainString());
+            }
+        }
+        return new OverageCharge(total, detail);
+    }
+
+    // ---------------------------------------------------------------- usage warnings (BP-02 step 2)
+
+    /** Daily: each limit an institution has reached 80% or 100% of this month is told once to its billing contact. */
+    @Scheduled(cron = "${billing.usage-warning-cron:0 15 6 * * *}")
+    @Transactional
+    public int warnUsage() {
+        int sent = 0;
+        String period = YearMonth.now().toString();
+        for (UUID tenantId : activeTenants()) {
+            try {
+                Usage usage = usage(tenantId);
+                for (Map.Entry<Resource, Integer> l : usage.limits().entrySet()) {
+                    long used = usage.used().getOrDefault(l.getKey(), 0L);
+                    int limit = l.getValue();
+                    if (limit <= 0) continue;
+                    int level = used >= limit ? 100 : used * 5 >= limit * 4L ? 80 : 0;
+                    if (level == 0 || alertRepository.existsByTenantIdAndPeriodAndResourceAndLevel(tenantId, period, l.getKey().name(), level)) continue;
+                    tz.com.microfinace.billing.entities.UsageAlert a = new tz.com.microfinace.billing.entities.UsageAlert();
+                    a.setTenantId(tenantId);
+                    a.setPeriod(period);
+                    a.setResource(l.getKey().name());
+                    a.setLevel(level);
+                    a.setUsed(used);
+                    a.setLimitValue(limit);
+                    alertRepository.save(a);
+                    String text = level == 100
+                            ? "You have reached your plan's limit of " + limit + " " + label(l.getKey()) + ". New ones are refused until you move to a larger plan."
+                            : "You have used " + used + " of your plan's " + limit + " " + label(l.getKey()) + " (80%). Consider a larger plan before the limit is reached.";
+                    billingRepository.findByTenantId(tenantId).map(TenantBilling::getBillingEmail)
+                            .ifPresent(to -> notices.sendNotice(to, tenantId, "Plan usage: " + label(l.getKey()), text));
+                    log.info("BILLING: usage {}% of {} for {}", level, l.getKey(), tenantId);
+                    sent++;
+                }
+            } catch (Exception e) {
+                log.warn("BILLING: usage check of {} failed: {}", tenantId, e.getMessage());
+            }
+        }
+        return sent;
+    }
+
+    // ---------------------------------------------------------------- plan changes (BP-02 step 4)
+
+    /**
+     * An upgrade applies at once; a downgrade waits for the next billing month and only if the institution's usage fits
+     * the smaller plan's limits (checked now and again when it applies).
+     */
+    @Transactional
+    public TenantBilling changePlan(UUID tenantId, String planCode, AuthContext ctx) {
+        if (!ctx.isPlatform() && !tenantId.equals(ctx.tenantId())) throw new AfriException("Only your own institution's plan", ResponseEnum.FORBIDDEN);
+        tz.com.microfinace.tenant.entities.SubscriptionPlan target = entityManager.createQuery("select p from SubscriptionPlan p where p.code = :c",
+                tz.com.microfinace.tenant.entities.SubscriptionPlan.class).setParameter("c", planCode).getResultList().stream().findFirst()
+                .orElseThrow(() -> new AfriException("Unknown plan " + planCode, ResponseEnum.VALIDATION_ERROR));
+        tz.com.microfinace.tenant.entities.Tenant tenant = entityManager.find(tz.com.microfinace.tenant.entities.Tenant.class, tenantId);
+        if (tenant == null) throw new AfriException("Institution not found", ResponseEnum.NOT_FOUND);
+        if (tenant.getPlan().getCode().equals(planCode)) throw new AfriException("The institution is already on " + planCode, ResponseEnum.VALIDATION_ERROR);
+        TenantBilling b = billing(tenantId);
+        if (target.getPrice().compareTo(tenant.getPlan().getPrice()) >= 0) {
+            tenant.setPlan(target);
+            b.setPendingPlanCode(null);
+            b.setPendingPlanFrom(null);
+            log.info("BILLING: {} upgraded to {} by {}", tenantId, planCode, ctx.userId());
+        } else {
+            List<String> misfit = misfit(tenantId, target);
+            if (!misfit.isEmpty()) throw new AfriException("Usage does not fit " + planCode + ": " + String.join("; ", misfit), ResponseEnum.VALIDATION_ERROR);
+            b.setPendingPlanCode(planCode);
+            b.setPendingPlanFrom(YearMonth.now().plusMonths(1).atDay(1));
+            log.info("BILLING: {} to move down to {} on {}", tenantId, planCode, b.getPendingPlanFrom());
+        }
+        standingCache.remove(tenantId);
+        return billingRepository.save(b);
+    }
+
+    /** On the 1st, after invoicing: downgrades that are due, if usage still fits. */
+    @Scheduled(cron = "${billing.plan-change-cron:0 30 4 1 * *}")
+    @Transactional
+    public void applyPendingPlans() {
+        for (TenantBilling b : billingRepository.findAll()) {
+            if (b.getPendingPlanCode() == null || b.getPendingPlanFrom() == null || b.getPendingPlanFrom().isAfter(LocalDate.now())) continue;
+            var target = entityManager.createQuery("select p from SubscriptionPlan p where p.code = :c", tz.com.microfinace.tenant.entities.SubscriptionPlan.class)
+                    .setParameter("c", b.getPendingPlanCode()).getResultList().stream().findFirst().orElse(null);
+            tz.com.microfinace.tenant.entities.Tenant tenant = entityManager.find(tz.com.microfinace.tenant.entities.Tenant.class, b.getTenantId());
+            if (target != null && tenant != null && misfit(b.getTenantId(), target).isEmpty()) {
+                tenant.setPlan(target);
+                log.info("BILLING: {} moved down to {}", b.getTenantId(), target.getCode());
+            } else {
+                log.warn("BILLING: downgrade of {} to {} dropped: usage no longer fits", b.getTenantId(), b.getPendingPlanCode());
+            }
+            b.setPendingPlanCode(null);
+            b.setPendingPlanFrom(null);
+            billingRepository.save(b);
+            standingCache.remove(b.getTenantId());
+        }
+    }
+
+    private List<String> misfit(UUID tenantId, tz.com.microfinace.tenant.entities.SubscriptionPlan p) {
+        List<String> out = new ArrayList<>();
+        Map<Resource, Integer> limits = new EnumMap<>(Resource.class);
+        if (p.getMaxClients() != null) limits.put(Resource.CLIENTS, p.getMaxClients());
+        if (p.getMaxLoans() != null) limits.put(Resource.ACTIVE_LOANS, p.getMaxLoans());
+        if (p.getMaxBranches() != null) limits.put(Resource.BRANCHES, p.getMaxBranches());
+        if (p.getMaxUsers() != null) limits.put(Resource.USERS, p.getMaxUsers());
+        if (p.getMaxStorageMb() != null) limits.put(Resource.STORAGE_MB, p.getMaxStorageMb());
+        for (Map.Entry<Resource, Integer> l : limits.entrySet()) {
+            long used = count(tenantId, l.getKey());
+            if (used > l.getValue()) out.add(used + " " + label(l.getKey()) + " in use, the plan allows " + l.getValue());
+        }
+        return out;
+    }
+
+    /** The invoice as a PDF (BP-02 step 3): the institution sees its own, platform staff any. */
+    @Transactional(readOnly = true)
+    public byte[] invoicePdf(UUID invoiceId, AuthContext ctx) {
+        SubscriptionInvoice i = invoice(invoiceId);
+        if (!ctx.isPlatform() && !i.getTenantId().equals(ctx.tenantId())) throw new AfriException("Invoice not found", ResponseEnum.NOT_FOUND);
+        String institution = entityManager.createQuery("select t.legalName from Tenant t where t.id = :t", String.class)
+                .setParameter("t", i.getTenantId()).getResultList().stream().findFirst().orElse("");
+        List<List<String>> rows = new ArrayList<>();
+        BigDecimal base = i.getBaseAmount() == null ? i.getAmount() : i.getBaseAmount();
+        rows.add(List.of("Plan " + i.getPlanCode() + ", " + i.getPeriod(), base.toPlainString()));
+        if (i.getOverageDetail() != null) for (String line : i.getOverageDetail().split("; ")) rows.add(List.of("Overage: " + line.substring(0, line.lastIndexOf(" = ")),
+                line.substring(line.lastIndexOf(" = ") + 3)));
+        rows.add(List.of("Total (" + i.getCurrency() + ")", i.getAmount().toPlainString()));
+        return tz.com.microfinace.documentGeneration.services.OfferPdf.report("Microfinance platform", "Invoice " + i.getInvoiceNo(),
+                List.of("Bill to: " + institution, "Issued: " + i.getIssuedOn() + "    Due: " + i.getDueOn(), "Status: " + i.getStatus()
+                        + (i.getPaidOn() != null ? " on " + i.getPaidOn() + " (" + i.getPaymentReference() + ")" : "")),
+                List.of(new tz.com.microfinace.documentGeneration.services.OfferPdf.ReportTable("Charges", List.of("Item", "Amount"), rows)));
+    }
+
     // ---------------------------------------------------------------- views
 
     @Transactional(readOnly = true)
@@ -343,6 +524,8 @@ public class Billing implements PlanAllowance {
         out.put("usage", usage(tenantId));
         out.put("history", usageRepository.findTop24ByTenantIdOrderByPeriodDesc(tenantId));
         out.put("invoices", invoiceRepository.findByTenantIdOrderByPeriodDesc(tenantId));
+        out.put("usageAlerts", alertRepository.findByTenantIdAndPeriodOrderByCreatedAt(tenantId, YearMonth.now().toString()));
+        out.put("apiCallsThisMonth", apiUsageRepository.total(tenantId, YearMonth.now().atDay(1), LocalDate.now()));
         return out;
     }
 

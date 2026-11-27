@@ -12,7 +12,7 @@ import java.util.UUID;
  */
 public record TenantLifecycleEvent(Type type, UUID tenantId, String tenantCode, TenantStatus status,
                                    String contactName, String contactEmail, List<Administrator> administrators, UUID actorId) {
-    public enum Type { CREATED, ACTIVATED, SUSPENDED, REACTIVATED }
+    public enum Type { CREATED, ACTIVATED, SUSPENDED, REACTIVATED, TERMINATED }
 
     /** A person to create an administrator account for. */
     public record Administrator(String name, String email, String phone) {

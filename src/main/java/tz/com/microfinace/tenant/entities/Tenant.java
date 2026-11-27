@@ -96,9 +96,20 @@ public class Tenant extends BaseEntity<UUID> {
         statusReason = null;
     }
 
+    /** Ends the relationship; only from ACTIVE or SUSPENDED, and never undone. */
+    public void terminate(String reason) {
+        requireStatus(Set.of(TenantStatus.ACTIVE, TenantStatus.SUSPENDED));
+        status = TenantStatus.TERMINATED;
+        statusReason = reason;
+    }
+
     /** Fails if the action cannot be applied in the current status. */
     public void requireCanApply(StatusAction action) {
-        requireStatus(action == StatusAction.SUSPEND ? Set.of(TenantStatus.ACTIVE) : Set.of(TenantStatus.SUSPENDED));
+        requireStatus(switch (action) {
+            case SUSPEND -> Set.of(TenantStatus.ACTIVE);
+            case REACTIVATE -> Set.of(TenantStatus.SUSPENDED);
+            case TERMINATE -> Set.of(TenantStatus.ACTIVE, TenantStatus.SUSPENDED);
+        });
     }
 
     private void requireStatus(Set<TenantStatus> allowed) {

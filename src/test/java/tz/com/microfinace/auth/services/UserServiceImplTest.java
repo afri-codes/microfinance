@@ -27,6 +27,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class UserServiceImplTest {
     @Mock UserRepository userRepository;
+    @Mock org.springframework.context.ApplicationEventPublisher events;
     @Mock AccessChangeRequestRepository accessChangeRequestRepository;
     @Mock AccessChangeService accessChangeService;
     @Mock RefreshTokenService refreshTokenService;
