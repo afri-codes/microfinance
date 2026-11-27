@@ -33,6 +33,8 @@ public class SubscriptionAccessConfig implements WebMvcConfigurer {
 
     private final AuthDetailsExtractor authDetailsExtractor;
     private final Billing billing;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.privacy.services.Residency residency;
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
@@ -45,6 +47,9 @@ public class SubscriptionAccessConfig implements WebMvcConfigurer {
                 String company = authDetailsExtractor.getCompanyId(auth);
                 if (company == null || company.isBlank() || "null".equals(company)) return true; // platform staff
                 Billing.Standing s = billing.standing(UUID.fromString(company));
+                if (!s.readOnly() && residency != null && residency.writesFrozen(UUID.fromString(company))) {
+                    s = new Billing.Standing(Billing.State.READ_ONLY, "its data is being moved to another region; changes resume once the move switches over", null, java.util.List.of());
+                }
                 if (!s.readOnly()) return true;
                 log.warn("Blocked {} {}: institution {} is read-only ({})", request.getMethod(), request.getRequestURI(), company, s.reason());
                 response.setStatus(HttpStatus.PAYMENT_REQUIRED.value());

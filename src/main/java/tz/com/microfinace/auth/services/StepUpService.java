@@ -46,6 +46,8 @@ public class StepUpService implements WebMvcConfigurer {
     private final MfaService mfaService;
     private final AuditWriter auditWriter;
     private final AuthDetailsExtractor authDetailsExtractor;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private Passkeys passkeys;
     @Value("${security.step-up.minutes:5}")
     private int minutes = 5;
 
@@ -59,7 +61,10 @@ public class StepUpService implements WebMvcConfigurer {
     public Grant stepUp(StepUpRequest r, AuthContext ctx) {
         User user = userRepository.findById(ctx.userId()).orElseThrow(() -> new AfriException("Unknown user", ResponseEnum.AUTH_ERROR));
         String method;
-        if (r != null && r.code() != null && !r.code().isBlank()) {
+        if (r != null && r.code() != null && r.code().trim().startsWith("{") && passkeys != null) {
+            if (!passkeys.verifyAssertion(user.getId(), Passkeys.STEP_UP, r.code().trim())) refuse(user, "passkey not accepted");
+            method = "PASSKEY";
+        } else if (r != null && r.code() != null && !r.code().isBlank()) {
             if (!mfaService.checkAuthenticatorCode(user.getId(), r.code())) refuse(user, "wrong authenticator code");
             method = "TOTP";
         } else if (r != null && r.password() != null && user.getPassword() != null && passwordEncoder.matches(r.password(), user.getPassword())) {

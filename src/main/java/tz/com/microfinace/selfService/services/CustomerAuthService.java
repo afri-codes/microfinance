@@ -36,6 +36,8 @@ public class CustomerAuthService {
     static final int MAX_PIN_FAILURES = 5, OTP_MINUTES = 5, MAX_OTP_ATTEMPTS = 3, OTPS_PER_HOUR = 5;
 
     private final CustomerCredentialRepository credentialRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.keySecrets.services.SimSwapCheck simSwap;
     private final CustomerOtpRepository otpRepository;
     private final CustomerService customerService;
     private final TenantService tenantService;
@@ -71,6 +73,10 @@ public class CustomerAuthService {
             String code = SecureTokens.newCode();
             otp.setCustomerId(customer.get());
             otp.setCodeHash(SecureTokens.hash(code));
+            if (simSwap != null && simSwap.recentlySwapped(c.phone())) {
+                throw new AfriException("For your safety no code can be sent to this number now (its SIM card changed recently). Visit a branch.",
+                        ResponseEnum.VALIDATION_ERROR);
+            }
             if (sms.configured()) {
                 sms.send(c.phone(), "sw".equals(c.preferredLanguage())
                         ? "Namba yako ya kuingia ni " + code + ". Inaisha baada ya dakika " + OTP_MINUTES + ". Usimpe mtu yeyote."

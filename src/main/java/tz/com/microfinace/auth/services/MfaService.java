@@ -37,6 +37,11 @@ public class MfaService {
     private static final String RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 
     private final UserMfaRepository mfaRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private Passkeys passkeys;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.keySecrets.services.SimSwapCheck simSwap;
     private final MfaChallengeRepository challengeRepository;
     private final UserRepository userRepository;
     private final AccountNotifier accountNotifier;
@@ -120,7 +125,10 @@ public class MfaService {
         List<String> recoveryCodes = null;
         MfaMethod used = c.getMethod();
         boolean ok;
-        if (given.contains("-") && mfa != null) {
+        if (code != null && code.trim().startsWith("{") && passkeys != null) { // a passkey assertion (BP-52)
+            ok = passkeys.verifyAssertion(c.getUserId(), Passkeys.MFA, code.trim());
+            used = MfaMethod.PASSKEY;
+        } else if (given.contains("-") && mfa != null) {
             ok = useRecoveryCode(mfa, given);
             used = MfaMethod.RECOVERY_CODE;
         } else {
@@ -145,6 +153,13 @@ public class MfaService {
         c.setUsedAt(LocalDateTime.now());
         challengeRepository.save(c);
         return new Verification(c.getUserId(), true, null, used, recoveryCodes);
+    }
+
+    /** WebAuthn request options for completing this sign-in with a passkey instead of a code. */
+    @Transactional
+    public java.util.Map<String, Object> passkeyOptions(String rawToken) {
+        if (passkeys == null) throw new AfriException("Passkeys are not available", ResponseEnum.VALIDATION_ERROR);
+        return passkeys.assertionOptions(open(rawToken).getUserId(), Passkeys.MFA);
     }
 
     // ---------------------------------------------------------------- the user's own settings
@@ -276,7 +291,8 @@ public class MfaService {
     }
 
     private boolean smsPossible(User user) {
-        return accountNotifier.smsConfigured() && user.getMobileNumber() != null && !user.getMobileNumber().isBlank();
+        return accountNotifier.smsConfigured() && user.getMobileNumber() != null && !user.getMobileNumber().isBlank()
+                && (simSwap == null || !simSwap.recentlySwapped(user.getMobileNumber())); // a swapped SIM gets no codes (BP-52)
     }
 
     private MfaChallenge open(String rawToken) {

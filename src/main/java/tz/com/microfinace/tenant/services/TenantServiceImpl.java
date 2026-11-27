@@ -26,6 +26,8 @@ public class TenantServiceImpl implements TenantService {
     private static final Set<String> COUNTRY_CODES = Set.of(Locale.getISOCountries());
 
     private final TenantRepository tenantRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private tz.com.microfinace.privacy.services.Residency residency;
     private final SubscriptionPlanRepository planRepository;
     private final TenantSettingsRepository settingsRepository;
     private final TenantBrandingRepository brandingRepository;
@@ -56,7 +58,8 @@ public class TenantServiceImpl implements TenantService {
         tenant.setLicenceNo(request.getLicenceNo());
         tenant.setRegulator(request.getRegulator());
         tenant.setCountryCode(request.getCountryCode());
-        tenant.setHomeRegion(request.getHomeRegion());
+        if (residency != null) residency.requireAllowed(request.getCountryCode(), request.getHomeRegion()); // BR-27 (BP-47 step 1)
+        tenant.setHomeRegion(request.getHomeRegion() == null ? null : request.getHomeRegion().trim().toUpperCase(Locale.ROOT));
         tenant.setPlan(plan);
         tenant.setContactName(request.getContactName());
         tenant.setContactEmail(request.getContactEmail());

@@ -30,6 +30,7 @@ public class AuthController {
     private final AuthenticationService authenticationService;
     private final ApiResponseUtil apiResponseUtil;
     private final AuthInitializer authInitializer;
+    private final tz.com.microfinace.auth.services.MfaService mfaService;
 
     @Operation(summary = "Handles user login", description = "This endpoint allows users to log in by providing their credentials.")
     @Permission(name = "User Login", code = "USER_LOGIN")
@@ -46,6 +47,14 @@ public class AuthController {
     @PostMapping("/mfa/verify")
     public ResponseEntity<?> verifyMfa(@RequestBody @Valid MfaVerifyRequest body, HttpServletRequest request) {
         return apiResponseUtil.getResponse(authenticationService.verifyMfa(body.mfaToken(), body.code(), request.getRemoteAddr()));
+    }
+
+    @Operation(summary = "Passkey options for the second step", description = "WebAuthn request options (challenge, allowed credentials) for this mfaToken; "
+            + "send the assertion as the code to /mfa/verify")
+    @Permission(name = "Sign-in Passkey Options", code = "MFA_PASSKEY_OPTIONS")
+    @PostMapping("/mfa/passkey-options")
+    public ResponseEntity<?> passkeyOptions(@RequestBody @Valid MfaTokenRequest body) {
+        return apiResponseUtil.getResponse(mfaService.passkeyOptions(body.mfaToken()), afriUtils.enums.ResponseEnum.SUCCESS);
     }
 
     @Operation(summary = "Sign-in code by SMS", description = "Sends the code by SMS to the user's mobile number (resend after a minute, 3 at most)")
