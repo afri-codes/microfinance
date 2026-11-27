@@ -107,7 +107,9 @@ class CreditLinesTest {
                 BigDecimal.ZERO, 25, 14, null, "Line"), officer);
         service.decide(l.getId(), true, null, manager);
         service.drawdown(l.getId(), money("500000", "D1"), officer);
-        LocalDate statementDay = LocalDate.now().withDayOfMonth(25).minusMonths(1);
+        // the first statement day (the 25th) after today's drawdown, whatever day of the month the test runs
+        LocalDate statementDay = LocalDate.now().withDayOfMonth(25);
+        if (!statementDay.isAfter(LocalDate.now())) statementDay = statementDay.plusMonths(1);
         service.endOfDay(l, statementDay, null);
         assertThat(statements).singleElement().satisfies(s -> assertThat(s.getMinimumDue()).isEqualByComparingTo("50000.00"));
         service.endOfDay(l, statementDay.plusDays(15), null); // a day after the due date

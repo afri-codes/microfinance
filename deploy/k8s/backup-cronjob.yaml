@@ -1,0 +1,34 @@
+# Daily encrypted database backup (BP-46 backup and restore, BP-75). The dump is encrypted with the backup public key
+# before it leaves the pod; restores are rehearsed quarterly and recorded in the app (POST /api/ops/resilience-tests).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: microfinance-db-backup
+spec:
+  schedule: "30 1 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: backup
+              image: postgres:16-alpine
+              envFrom:
+                - secretRef: {name: microfinance-backup}   # PGHOST, PGUSER, PGPASSWORD, PGDATABASE, BACKUP_PUBLIC_KEY (age recipient)
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -euo pipefail
+                  apk add --no-cache age >/dev/null
+                  f=/backups/microfinance-$(date +%Y%m%dT%H%M).dump.age
+                  pg_dump -Fc | age -r "$BACKUP_PUBLIC_KEY" > "$f"
+                  find /backups -name 'microfinance-*.dump.age' -mtime +35 -delete
+                  echo "backup written: $f ($(du -h "$f" | cut -f1))"
+              volumeMounts:
+                - {name: backups, mountPath: /backups}
+          volumes:
+            - name: backups
+              persistentVolumeClaim: {claimName: microfinance-backups}   # in the tenant's region (BP-47)

@@ -1,0 +1,135 @@
+# Production deployment (BP-78). Values that differ per environment are in the ConfigMap and the Secret
+# "microfinance-secrets" (created from Vault or the cluster's secret store, never committed).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: microfinance-config
+data:
+  PROFILE: prod
+  DB_URL: jdbc:postgresql://postgres:5432/microfinance
+  DB_USERNAME: mf_app          # owner of the schema, NOT a superuser: superusers bypass row-level security
+  RLS_ENABLED: "true"
+  AUTHZ_CHECK: "true"
+  AUTHZ_MODE: enforce
+  VAULT_ENABLED: "true"
+  VAULT_AUTH: kubernetes
+  VAULT_ADDR: http://vault.vault:8200
+  RABBIT_HOST: rabbitmq
+  REDIS_HOST: redis
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  EUREKA_URL: http://discovery-service:6001/eureka/
+  CONFIG_SERVER_URI: http://configuration-service:6000/
+  PAYMENT_SERVICE_URL: http://payment-service:6009
+  UPLOAD_DIR: /data/uploads
+  DOCUMENTS_DIR: /data/uploads/documents
+  SIGNATURES_DIR: /data/uploads/signatures
+  ARTWORK_IMAGE_DIR: /data/uploads/images
+  KEY_STORES_DIR: /data/keystores/
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: microfinance
+  labels: {app: microfinance}
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}   # zero-downtime release; Flyway runs on the first new pod
+  selector:
+    matchLabels: {app: microfinance}
+  template:
+    metadata:
+      labels: {app: microfinance}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /actuator/prometheus
+        prometheus.io/port: "6010"
+    spec:
+      serviceAccountName: microfinance   # Vault kubernetes auth role "microfinance"
+      securityContext: {runAsNonRoot: true, fsGroup: 101}
+      containers:
+        - name: microfinance
+          image: ghcr.io/afri-codes/microfinance:latest   # pin the signed digest in each release
+          ports: [{containerPort: 6010}]
+          envFrom:
+            - configMapRef: {name: microfinance-config}
+            - secretRef: {name: microfinance-secrets}     # DB_PASSWORD, JWT_SECRET, RABBIT_USERNAME/PASSWORD, REDIS_PASSWORD, GOOGLE_MAPS_API_KEY
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {memory: 2Gi}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: 6010}
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: 6010}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: 6010}
+            periodSeconds: 10
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: microfinance-data}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: microfinance-data
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests: {storage: 50Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: microfinance
+spec:
+  selector: {app: microfinance}
+  ports: [{port: 6010, targetPort: 6010}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: microfinance
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: microfinance}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: microfinance
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: microfinance}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+# TLS for the platform domain and tenants' custom domains (BP-01 step 7): cert-manager issues a certificate for each
+# host listed here once the tenant's domain has been verified in the app (DNS TXT record).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: microfinance
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [api.example.com]
+      secretName: microfinance-tls
+  rules:
+    - host: api.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: microfinance, port: {number: 6010}}}

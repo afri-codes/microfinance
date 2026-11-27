@@ -1,7 +1,15 @@
 # Copy to config/application.properties (git-ignored) and fill in, or set the environment variables instead.
-# spring.datasource.password  <- DB_PASSWORD
-# spring.data.redis.password  <- REDIS_PASSWORD
-# security.jwt.secret-key     <- JWT_SECRET  (at least 32 random characters; afriSecurity refuses to start without it)
+# Local development: PROFILE=dev. Shared environments: PROFILE=prod, where every value below is required.
+#
+# Database          DB_URL, DB_USERNAME, DB_PASSWORD, DB_POOL_SIZE
+# Security          JWT_SECRET (at least 32 random characters), AUTHZ_CHECK, AUTHZ_MODE (enforce | report), RLS_ENABLED
+# Vault             VAULT_ENABLED, VAULT_ADDR, VAULT_AUTH (token | kubernetes), VAULT_TOKEN, VAULT_K8S_ROLE
+# Messaging/cache   RABBIT_HOST, RABBIT_PORT, RABBIT_USERNAME, RABBIT_PASSWORD, REDIS_HOST, REDIS_PORT, REDIS_PASSWORD,
+#                   KAFKA_BOOTSTRAP_SERVERS
+# Discovery/config  EUREKA_ENABLED, EUREKA_URL, CONFIG_SERVER_URI
+# Files             UPLOAD_DIR, DOCUMENTS_DIR, KEY_STORES_DIR, SIGNATURES_DIR, ARTWORK_IMAGE_DIR
+# Integrations      GOOGLE_MAPS_API_KEY, PAYMENT_SERVICE_URL, NOTIFICATION_SMS_CLIENT_ID, NOTIFICATION_SMS_CLIENT_SECRET
+# Front end         CORS_ALLOWED_ORIGINS, APP_LOGIN_URL, APP_ACTIVATION_URL, PASSWORD_RESET_URL
 spring.datasource.password=
 spring.data.redis.password=
 security.jwt.secret-key=

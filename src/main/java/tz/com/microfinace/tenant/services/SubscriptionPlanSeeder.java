@@ -13,7 +13,10 @@ import tz.com.microfinace.tenant.repositories.SubscriptionPlanRepository;
 import java.math.BigDecimal;
 import java.util.Set;
 
-/** Creates the standard plans on first start-up (only those missing; existing plans are never overwritten). */
+/**
+ * Creates the standard plans on first start-up (only those missing; existing plans are never overwritten). All share
+ * one schema with row-level security (see {@link TenancyModel}); migration V2 moved existing plans to it.
+ */
 @Component
 @Slf4j
 @RequiredArgsConstructor
@@ -25,9 +28,9 @@ public class SubscriptionPlanSeeder implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         seed("STARTER", "Starter", TenancyModel.SHARED_SCHEMA, 5_000, 10_000, 5, 25, 20_000, 5_120, 50_000,
                 "300000", Set.of("SAVINGS", "LOANS", "MOBILE_MONEY"));
-        seed("GROWTH", "Growth", TenancyModel.SCHEMA_PER_TENANT, 50_000, 100_000, 50, 250, 200_000, 51_200, 500_000,
+        seed("GROWTH", "Growth", TenancyModel.SHARED_SCHEMA, 50_000, 100_000, 50, 250, 200_000, 51_200, 500_000,
                 "1500000", Set.of("SAVINGS", "LOANS", "MOBILE_MONEY", "GROUPS", "FIELD_APP", "CUSTOMER_APP"));
-        seed("ENTERPRISE", "Enterprise", TenancyModel.DEDICATED_DATABASE, null, null, null, null, null, null, null,
+        seed("ENTERPRISE", "Enterprise", TenancyModel.SHARED_SCHEMA, null, null, null, null, null, null, null,
                 "6000000", Set.of("SAVINGS", "LOANS", "MOBILE_MONEY", "GROUPS", "FIELD_APP", "CUSTOMER_APP", "OPEN_BANKING", "MULTI_ENTITY"));
     }
 
