@@ -126,7 +126,7 @@ public class Billing implements PlanAllowance {
             case USERS -> entityManager.createQuery("select count(u) from User u where u.tenantId = :t and u.deletedAt is null and u.type in :types", Long.class)
                     .setParameter("t", tenantId).setParameter("types", SystemUserTypes.STAFF).getSingleResult();
             case SMS_PER_MONTH -> entityManager.createQuery("select count(m) from NotificationMessage m where m.tenantId = :t and m.channel = 'SMS'"
-                    + " and m.status = tz.com.microfinace.notification.entities.MessageStatus.QUEUED and m.createdAt >= :from", Long.class)
+                    + " and m.queuedAt is not null and m.createdAt >= :from", Long.class)
                     .setParameter("t", tenantId).setParameter("from", monthStart).getSingleResult();
             case STORAGE_MB -> {
                 Number kb = entityManager.createQuery("select coalesce(sum(u.kbSize), 0) from Upload u where u.tenantId = :t", Number.class).setParameter("t", tenantId).getSingleResult();
@@ -273,7 +273,7 @@ public class Billing implements PlanAllowance {
             r.setUsers(now.used().get(Resource.USERS));
             YearMonth m = YearMonth.parse(period);
             r.setSmsSent(entityManager.createQuery("select count(m) from NotificationMessage m where m.tenantId = :t and m.channel = 'SMS'"
-                            + " and m.status = tz.com.microfinace.notification.entities.MessageStatus.QUEUED and m.createdAt >= :from and m.createdAt < :to", Long.class)
+                            + " and m.queuedAt is not null and m.createdAt >= :from and m.createdAt < :to", Long.class)
                     .setParameter("t", tenantId).setParameter("from", m.atDay(1).atStartOfDay()).setParameter("to", m.plusMonths(1).atDay(1).atStartOfDay()).getSingleResult());
             r.setStorageMb(now.used().get(Resource.STORAGE_MB));
             r.setApiCalls(apiUsageRepository.total(tenantId, m.atDay(1), m.atEndOfMonth()));

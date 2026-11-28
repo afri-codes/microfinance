@@ -24,4 +24,9 @@ public interface NotificationMessageRepository extends JpaRepository<Notificatio
     Page<NotificationMessage> search(@Param("tenantId") UUID tenantId, @Param("customerId") UUID customerId, @Param("status") MessageStatus status, Pageable pageable);
 
     long countByTenantIdAndStatusAndCreatedAtBetween(UUID tenantId, MessageStatus status, LocalDateTime from, LocalDateTime to);
+
+    java.util.Optional<tz.com.microfinace.notification.entities.NotificationMessage> findFirstByDeliveryRef(String deliveryRef);
+
+    /** Messages handed to notification-service in a period, whatever their delivery outcome since (SMS usage, BP-02). */
+    java.util.List<NotificationMessage> findByTenantIdAndQueuedAtIsNotNullAndCreatedAtBetween(UUID tenantId, LocalDateTime from, LocalDateTime to);
 }

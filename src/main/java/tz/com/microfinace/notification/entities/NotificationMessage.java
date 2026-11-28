@@ -66,6 +66,12 @@ public class NotificationMessage extends BaseEntity<UUID> implements PersonalDat
     /** DEFERRED messages go out from then (the end of the institution's quiet hours). */
     @Column(name = "send_after")
     private LocalDateTime sendAfter;
+    /** Our id of the SMS at notification-service, which its delivery receipt refers to (BP-44). */
+    @Column(name = "delivery_ref", length = 40)
+    private String deliveryRef;
+    /** When the operator reported the SMS delivered, or failed. */
+    @Column(name = "delivery_reported_at")
+    private LocalDateTime deliveryReportedAt;
 
     // ---------------------------------------------------------------- encrypted personal data (BP-52)
 

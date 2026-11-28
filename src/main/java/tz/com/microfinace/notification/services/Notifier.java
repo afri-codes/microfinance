@@ -155,6 +155,8 @@ public class Notifier {
             sms.setClientId(smsClientId);
             sms.setClientSecret(smsClientSecret);
             sms.setMessage(m.getBody());
+            m.setDeliveryRef("MF" + java.util.UUID.randomUUID().toString().replace("-", ""));
+            sms.setMessageId(m.getDeliveryRef()); // the delivery receipt comes back with it
             sms.setSenderMobileNumber(List.of(m.getRecipient()));
             rabbitTemplate.convertAndSend(smsOutQueue, sms);
             m.setStatus(MessageStatus.QUEUED);

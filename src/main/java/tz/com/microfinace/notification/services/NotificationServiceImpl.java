@@ -156,10 +156,10 @@ public class NotificationServiceImpl implements NotificationService {
             throw new AfriException("Give the month as yyyy-MM", ResponseEnum.VALIDATION_ERROR);
         }
         LocalDateTime from = m.atDay(1).atStartOfDay(), to = m.atEndOfMonth().atTime(23, 59, 59);
-        long parts = messageRepository.search(tenantId, null, MessageStatus.QUEUED, Pageable.unpaged()).stream()
-                .filter(x -> !x.getCreatedAt().isBefore(from) && !x.getCreatedAt().isAfter(to))
-                .mapToLong(x -> Math.max(1, (x.getBody().length() + 159) / 160)).sum();
-        return new UsageResponse(m.toString(), messageRepository.countByTenantIdAndStatusAndCreatedAtBetween(tenantId, MessageStatus.QUEUED, from, to),
+        // sent = handed to notification-service, whether still queued or since reported delivered or failed
+        java.util.List<NotificationMessage> sent = messageRepository.findByTenantIdAndQueuedAtIsNotNullAndCreatedAtBetween(tenantId, from, to);
+        long parts = sent.stream().mapToLong(x -> Math.max(1, (x.getBody().length() + 159) / 160)).sum();
+        return new UsageResponse(m.toString(), sent.size(),
                 messageRepository.countByTenantIdAndStatusAndCreatedAtBetween(tenantId, MessageStatus.SKIPPED, from, to),
                 messageRepository.countByTenantIdAndStatusAndCreatedAtBetween(tenantId, MessageStatus.FAILED, from, to), parts);
     }
