@@ -88,6 +88,7 @@ public class MeService {
     private final FileService fileService;
     private final KycService kycService;
     private final tz.com.microfinace.notification.repositories.CustomerDeviceRepository deviceRepository;
+    private final tz.com.microfinace.support.services.FaqAssistant faqAssistant;
     private final TenantService tenantService;
 
     public record Me(UUID customerId, String customerNo, String name, String phone, String language, boolean reminders) {
@@ -476,5 +477,25 @@ public class MeService {
                 .filter(x -> x.getCustomerId().equals(c.getCustomerId()) && x.getTenantId().equals(c.getTenantId())).orElseThrow(this::notYours);
         d.setActive(false);
         return deviceRepository.save(d);
+    }
+
+    // ---------------------------------------------------------------- help (BP-42 FAQ assistant, escalation to a person)
+
+    @Transactional
+    public tz.com.microfinace.support.services.FaqAssistant.Answer ask(String question, AuthContext ctx) {
+        CustomerCredential c = auth.credentialOf(ctx.userId());
+        String language = customerService.getContact(c.getTenantId(), c.getCustomerId()).preferredLanguage();
+        return faqAssistant.ask(c.getTenantId(), question, language == null || language.isBlank() ? "sw" : language);
+    }
+
+    @Transactional
+    public void helpful(UUID articleId, AuthContext ctx) {
+        faqAssistant.helpful(auth.credentialOf(ctx.userId()).getTenantId(), articleId);
+    }
+
+    /** The answers did not help: a service request for a person, with the question (BP-43 takes it from there). */
+    @Transactional
+    public Complaint askPerson(String question, String channel, AuthContext ctx) {
+        return complain(new ComplaintRequest("QUESTION", question), channel, ctx);
     }
 }

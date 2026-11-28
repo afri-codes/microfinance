@@ -46,6 +46,13 @@ public class MurabahaContract extends BaseEntity<UUID> {
     private UUID tenantId;
     @Column(name = "contract_no", nullable = false, length = 30)
     private String contractNo;
+    /** MURABAHA (sale), IJARA (lease ending in ownership) or MUSHARAKAH (diminishing partnership); null on contracts made before Ijara existed (Murabaha). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "contract_type", length = 20)
+    private tz.com.microfinace.product.entities.IslamicContractType contractType;
+    /** When the asset, or the institution's share, passed to the customer at the end of an Ijara or Musharakah. */
+    @Column(name = "ownership_transferred_on")
+    private java.time.LocalDate ownershipTransferredOn;
     @Column(name = "application_id", nullable = false)
     private UUID applicationId;
     @Column(name = "application_no", length = 40)

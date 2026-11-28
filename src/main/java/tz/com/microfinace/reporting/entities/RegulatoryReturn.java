@@ -23,7 +23,7 @@ import java.util.UUID;
 public class RegulatoryReturn extends BaseEntity<UUID> {
     public enum Status { EXCEPTIONS, GENERATED, REVIEWED, APPROVED, SUBMITTED, SUPERSEDED, DISCARDED }
 
-    public enum Format { XML, CSV, PDF }
+    public enum Format { XML, CSV, PDF, XLSX, XBRL }
 
     @Column(name = "tenant_id", nullable = false)
     private UUID tenantId;

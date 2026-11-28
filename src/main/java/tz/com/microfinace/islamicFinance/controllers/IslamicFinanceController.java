@@ -24,6 +24,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class IslamicFinanceController {
     private final IslamicFinance service;
+    private final tz.com.microfinace.islamicFinance.services.Mudarabah mudarabah;
     private final ApiResponseUtil apiResponseUtil;
     private final AuthDetailsExtractor authDetailsExtractor;
 
@@ -99,6 +100,67 @@ public class IslamicFinanceController {
 
     private ResponseEntity<?> ok(Object body) {
         return apiResponseUtil.getResponse(body, ResponseEnum.SUCCESS);
+    }
+
+    // ---------------------------------------------------------------- Mudarabah (profit and loss sharing)
+
+    @Operation(summary = "Mudarabah contracts")
+    @Permission(name = "View Mudarabah", code = "VIEW_MUDARABAH")
+    @GetMapping("/mudarabah")
+    public ResponseEntity<?> mudarabahContracts(Authentication a) {
+        return ok(mudarabah.contracts(ctx(a)));
+    }
+
+    @Operation(summary = "Propose a Mudarabah", description = "Capital, venture, the institution's profit share and the Sharia approval")
+    @Permission(name = "Propose Mudarabah", code = "PROPOSE_MUDARABAH")
+    @PostMapping("/mudarabah")
+    public ResponseEntity<?> proposeMudarabah(@RequestBody tz.com.microfinace.islamicFinance.services.Mudarabah.ProposeRequest body, Authentication a) {
+        return ok(mudarabah.propose(body, ctx(a)));
+    }
+
+    @Operation(summary = "Approve a Mudarabah and release the capital", description = "approve=false rejects; accountCode is the paying account")
+    @Permission(name = "Approve Mudarabah", code = "APPROVE_MUDARABAH")
+    @PostMapping("/mudarabah/{id}/decision")
+    public ResponseEntity<?> approveMudarabah(@PathVariable UUID id, @RequestParam boolean approve,
+                                              @RequestBody(required = false) tz.com.microfinace.islamicFinance.services.Mudarabah.MoneyRequest body, Authentication a) {
+        return ok(mudarabah.approve(id, approve, body, ctx(a)));
+    }
+
+    @Operation(summary = "Declare a period's result", description = "Revenue, expenses and the evidence file")
+    @Permission(name = "Declare Mudarabah Result", code = "DECLARE_MUDARABAH_RESULT")
+    @PostMapping("/mudarabah/{id}/declarations")
+    public ResponseEntity<?> declareMudarabah(@PathVariable UUID id, @RequestBody tz.com.microfinace.islamicFinance.services.Mudarabah.DeclareRequest body, Authentication a) {
+        return ok(mudarabah.declare(id, body, ctx(a)));
+    }
+
+    @Operation(summary = "A contract's declarations")
+    @Permission(name = "View Mudarabah Declarations", code = "VIEW_MUDARABAH_DECLARATIONS")
+    @GetMapping("/mudarabah/{id}/declarations")
+    public ResponseEntity<?> mudarabahDeclarations(@PathVariable UUID id, Authentication a) {
+        return ok(mudarabah.declarations(id, ctx(a)));
+    }
+
+    @Operation(summary = "Verify a declaration", description = "A loss without negligence is borne by the capital; with negligence the customer owes it")
+    @Permission(name = "Verify Mudarabah Result", code = "VERIFY_MUDARABAH_RESULT")
+    @PostMapping("/mudarabah/declarations/{declarationId}/verify")
+    public ResponseEntity<?> verifyMudarabah(@PathVariable UUID declarationId, @RequestParam boolean accept, @RequestParam(defaultValue = "false") boolean negligence,
+                                             @RequestParam(required = false) String note, Authentication a) {
+        return ok(mudarabah.verify(declarationId, accept, negligence, note, ctx(a)));
+    }
+
+    @Operation(summary = "Record the profit share paid")
+    @Permission(name = "Settle Mudarabah Profit", code = "SETTLE_MUDARABAH_PROFIT")
+    @PostMapping("/mudarabah/declarations/{declarationId}/settle")
+    public ResponseEntity<?> settleMudarabah(@PathVariable UUID declarationId, @RequestBody tz.com.microfinace.islamicFinance.services.Mudarabah.MoneyRequest body,
+                                             Authentication a) {
+        return ok(mudarabah.settleProfit(declarationId, body, ctx(a)));
+    }
+
+    @Operation(summary = "Close a Mudarabah", description = "The remaining capital is returned through the named account")
+    @Permission(name = "Close Mudarabah", code = "CLOSE_MUDARABAH")
+    @PostMapping("/mudarabah/{id}/close")
+    public ResponseEntity<?> closeMudarabah(@PathVariable UUID id, @RequestBody tz.com.microfinace.islamicFinance.services.Mudarabah.MoneyRequest body, Authentication a) {
+        return ok(mudarabah.close(id, body, ctx(a)));
     }
 
     private AuthContext ctx(Authentication a) {

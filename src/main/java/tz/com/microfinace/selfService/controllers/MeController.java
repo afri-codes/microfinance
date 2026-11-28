@@ -249,6 +249,29 @@ public class MeController {
         return ok(meService.removeDevice(id, ctx(a)));
     }
 
+    @Operation(summary = "Ask a question", description = "Answers from the institution's help articles in the customer's language; offerPerson when none fits")
+    @Permission(name = "Customer Help Ask", code = "CUSTOMER_HELP_ASK", exempted = true)
+    @PostMapping("/help/ask")
+    public ResponseEntity<?> ask(@RequestBody java.util.Map<String, String> body, Authentication a) {
+        return ok(meService.ask(body.get("question"), ctx(a)));
+    }
+
+    @Operation(summary = "That answer helped")
+    @Permission(name = "Customer Help Helpful", code = "CUSTOMER_HELP_HELPFUL", exempted = true)
+    @PostMapping("/help/articles/{id}/helpful")
+    public ResponseEntity<?> helpful(@PathVariable UUID id, Authentication a) {
+        meService.helpful(id, ctx(a));
+        return ok(java.util.Map.of("thanks", true));
+    }
+
+    @Operation(summary = "Talk to a person", description = "Opens a service request with the question")
+    @Permission(name = "Customer Help Person", code = "CUSTOMER_HELP_PERSON", exempted = true)
+    @PostMapping("/help/person")
+    public ResponseEntity<?> askPerson(@RequestBody java.util.Map<String, String> body, @RequestHeader(value = "X-Channel", required = false) String channel,
+                                       Authentication a) {
+        return ok(meService.askPerson(body.get("question"), channel == null ? "APP" : channel, ctx(a)));
+    }
+
     private ResponseEntity<?> ok(Object body) {
         return apiResponseUtil.getResponse(body, ResponseEnum.SUCCESS);
     }

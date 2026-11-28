@@ -49,7 +49,7 @@ class MurabahaTest {
         f.applicationService.approve(id, null, f.manager);
         f.applicationService.accept(id, f.officer);
         assertThatThrownBy(() -> f.applicationService.requestDisbursement(id, new DisbursementRequest(Channel.BANK, "TRF-1"), f.operations))
-                .hasMessageContaining("A Murabaha is not paid out");
+                .hasMessageContaining("is not paid out: deliver the asset");
         f.applicationService.requestDisbursement(id, new DisbursementRequest(Channel.ISLAMIC_ASSET, "MC-1"), f.operations);
         verify(gate).requireSaleReady(f.tenantId, id, "MC-1", new BigDecimal("2000000"), new BigDecimal("300000.00"));
         Loan loan = f.loans.get(f.applicationService.authoriseDisbursement(id, f.manager).getId());

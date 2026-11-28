@@ -27,6 +27,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ServiceDeskController {
     private final ServiceDesk service;
+    private final tz.com.microfinace.support.services.FaqAssistant faqAssistant;
     private final CustomerAuthService customerAuth;
     private final ApiResponseUtil apiResponseUtil;
     private final AuthDetailsExtractor authDetailsExtractor;
@@ -130,6 +131,27 @@ public class ServiceDeskController {
 
     private ResponseEntity<?> ok(Object body) {
         return apiResponseUtil.getResponse(body, ResponseEnum.SUCCESS);
+    }
+
+    @Operation(summary = "Help articles", description = "The questions and answers the customer help assistant uses, with how often each was shown and found helpful")
+    @Permission(name = "View Help Articles", code = "VIEW_HELP_ARTICLES")
+    @GetMapping("/api/service-desk/faq")
+    public ResponseEntity<?> faq(Authentication a) {
+        return ok(faqAssistant.all(ctx(a)));
+    }
+
+    @Operation(summary = "Add a help article")
+    @Permission(name = "Manage Help Articles", code = "MANAGE_HELP_ARTICLES")
+    @PostMapping("/api/service-desk/faq")
+    public ResponseEntity<?> addFaq(@RequestBody tz.com.microfinace.support.services.FaqAssistant.ArticleRequest body, Authentication a) {
+        return ok(faqAssistant.save(null, body, ctx(a)));
+    }
+
+    @Operation(summary = "Change a help article")
+    @Permission(name = "Edit Help Article", code = "EDIT_HELP_ARTICLE")
+    @PutMapping("/api/service-desk/faq/{id}")
+    public ResponseEntity<?> editFaq(@PathVariable UUID id, @RequestBody tz.com.microfinace.support.services.FaqAssistant.ArticleRequest body, Authentication a) {
+        return ok(faqAssistant.save(id, body, ctx(a)));
     }
 
     private AuthContext ctx(Authentication a) {

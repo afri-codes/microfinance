@@ -391,10 +391,11 @@ public class LoanApplicationServiceImpl implements LoanApplicationService {
             }
             valueChainGate.requireDelivery(a.getTenantId(), a.getId(), r.getReference().trim(), a.getAmount());
         }
-        boolean murabaha = LoanBook.islamic(v) == tz.com.microfinace.product.entities.IslamicContractType.MURABAHA;
+        var islamicType = LoanBook.islamic(v);
+        boolean murabaha = islamicType != null && islamicType.assetBased(); // Murabaha, Ijara, Musharakah
         if (murabaha != (r.getChannel() == Channel.ISLAMIC_ASSET)) { // BP-67: the customer receives the asset, not money
-            throw new AfriException(murabaha ? "A Murabaha is not paid out: sell the asset the institution bought (channel ISLAMIC_ASSET, reference the contract number)"
-                    : "Only a Murabaha product sells an asset to the customer", ResponseEnum.VALIDATION_ERROR);
+            throw new AfriException(murabaha ? "An asset-based Islamic contract is not paid out: deliver the asset the institution bought (channel ISLAMIC_ASSET, "
+                    + "reference the contract number)" : "Only an asset-based Islamic product delivers an asset to the customer", ResponseEnum.VALIDATION_ERROR);
         }
         if (murabaha) requireMurabahaSale(a, v, r.getReference().trim());
         if (r.getChannel() == Channel.CASH) {

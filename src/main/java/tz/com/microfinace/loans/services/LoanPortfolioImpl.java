@@ -164,6 +164,16 @@ public class LoanPortfolioImpl implements LoanPortfolio {
                 .orElse(List.of());
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, BigDecimal> guarantorLiabilities(UUID tenantId, UUID loanId) {
+        java.util.Map<UUID, BigDecimal> out = new java.util.HashMap<>();
+        loanRepository.findByIdAndTenantId(loanId, tenantId).flatMap(l -> applicationRepository.findByIdAndTenantId(l.getApplicationId(), tenantId))
+                .ifPresent(a -> a.getGuarantors().stream().filter(g -> Boolean.TRUE.equals(g.getAccepted()) && g.getCustomerId() != null)
+                        .forEach(g -> out.merge(g.getCustomerId(), nz(g.getGuaranteedAmount()), BigDecimal::add)));
+        return out;
+    }
+
     private static BigDecimal nz(BigDecimal v) {
         return v == null ? BigDecimal.ZERO : v;
     }

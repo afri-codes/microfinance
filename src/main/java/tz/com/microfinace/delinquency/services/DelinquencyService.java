@@ -65,7 +65,8 @@ public class DelinquencyService implements CollectionsRunner {
     public record PromiseRequest(BigDecimal amount, LocalDate promiseDate) {
     }
 
-    public record OffsetRequest(UUID savingsAccountId, BigDecimal amount, String reason) {
+    /** guarantorCustomerId: recover from that guarantor's savings instead of the borrower's (BP-28 step 5). */
+    public record OffsetRequest(UUID savingsAccountId, BigDecimal amount, String reason, UUID guarantorCustomerId) {
     }
 
     public record AssignRequest(List<UUID> caseIds, UUID userId) {
@@ -354,8 +355,21 @@ public class DelinquencyService implements CollectionsRunner {
         if (r == null || r.savingsAccountId() == null || r.amount() == null || r.amount().signum() <= 0 || r.reason() == null || r.reason().isBlank()) {
             throw new AfriException("Give the savings account, amount and reason", ResponseEnum.VALIDATION_ERROR);
         }
-        if (!c.getCustomerId().equals(savingsDirectory.customerOf(c.getTenantId(), r.savingsAccountId()))) {
-            throw new AfriException("Only the borrower's own savings can be offset", ResponseEnum.VALIDATION_ERROR);
+        UUID owner = savingsDirectory.customerOf(c.getTenantId(), r.savingsAccountId());
+        if (r.guarantorCustomerId() == null) {
+            if (!c.getCustomerId().equals(owner)) throw new AfriException("Only the borrower's own savings can be offset", ResponseEnum.VALIDATION_ERROR);
+        } else {
+            if (!r.guarantorCustomerId().equals(owner)) throw new AfriException("The savings account is not the guarantor's", ResponseEnum.VALIDATION_ERROR);
+            BigDecimal guaranteed = loanPortfolio.guarantorLiabilities(c.getTenantId(), c.getLoanId()).get(r.guarantorCustomerId());
+            if (guaranteed == null) throw new AfriException("This customer did not accept a guarantee of the loan", ResponseEnum.VALIDATION_ERROR);
+            boolean noticed = actionRepository.findByCaseIdOrderByAt(c.getId()).stream().anyMatch(a -> a.getType() == CollectionAction.Type.GUARANTOR_NOTICE);
+            if (!noticed) throw new AfriException("Notify the guarantors before recovering from them", ResponseEnum.VALIDATION_ERROR);
+            BigDecimal taken = offsetRepository.findByCaseIdOrderByCreatedAt(c.getId()).stream()
+                    .filter(x -> r.guarantorCustomerId().equals(x.getGuarantorCustomerId()) && x.getStatus() != SavingsOffset.Status.REJECTED)
+                    .map(SavingsOffset::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (taken.add(r.amount()).compareTo(guaranteed) > 0) {
+                throw new AfriException("The guarantor's liability is " + plain(guaranteed) + "; " + plain(taken) + " is already taken or waiting", ResponseEnum.VALIDATION_ERROR);
+            }
         }
         if (r.amount().compareTo(c.getAmountOverdue()) > 0) {
             throw new AfriException("Offset at most the arrears of " + plain(c.getAmountOverdue()), ResponseEnum.VALIDATION_ERROR);
@@ -364,6 +378,7 @@ public class DelinquencyService implements CollectionsRunner {
         o.setCaseId(c.getId());
         o.setTenantId(c.getTenantId());
         o.setSavingsAccountId(r.savingsAccountId());
+        o.setGuarantorCustomerId(r.guarantorCustomerId());
         o.setAmount(r.amount());
         o.setReason(r.reason().trim());
         o.setCreatedBy(ctx.userId());
@@ -396,7 +411,8 @@ public class DelinquencyService implements CollectionsRunner {
                 "OFFSET:" + o.getId(), ctx).getId());
         o.setStatus(SavingsOffset.Status.POSTED);
         actionRepository.save(action(c, CollectionAction.Type.SAVINGS_OFFSET, CollectionAction.Outcome.DONE,
-                c.getCurrency() + " " + plain(o.getAmount()) + " offset from savings: " + o.getReason(), ctx.userId()));
+                c.getCurrency() + " " + plain(o.getAmount()) + " offset from " + (o.getGuarantorCustomerId() == null ? "savings" : "the guarantor's savings") + ": "
+                        + o.getReason(), ctx.userId()));
         return offsetRepository.save(o);
     }
 

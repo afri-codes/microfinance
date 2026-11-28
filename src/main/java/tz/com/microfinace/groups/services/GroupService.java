@@ -44,6 +44,8 @@ public class GroupService {
     private final FileService fileService;
     private final TenantService tenantService;
     private final LoanPortfolio loanPortfolio;
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
 
     public record GroupRequest(String name, GroupType type, UUID branchId, UUID centreId, UUID officerId, String meetingPlace, BigDecimal latitude,
                                BigDecimal longitude, DayOfWeek meetingDay, MeetingFrequency meetingFrequency, String currency) {
@@ -95,6 +97,8 @@ public class GroupService {
         s.setMinAttendancePercent(r.getMinAttendancePercent());
         s.setAttendanceMeetings(Math.max(1, r.getAttendanceMeetings()));
         s.setNextCycleIncreasePercent(Math.max(0, r.getNextCycleIncreasePercent()));
+        if (r.getMaxCloseRelatives() != null && r.getMaxCloseRelatives() < 0) throw new AfriException("The relatives limit is 0 or more", ResponseEnum.VALIDATION_ERROR);
+        s.setMaxCloseRelatives(r.getMaxCloseRelatives());
         s.setUpdatedBy(ctx.userId());
         return settingsRepository.save(s);
     }
@@ -197,6 +201,13 @@ public class GroupService {
                 }
             }
         }
+        if (s.getMaxCloseRelatives() != null && !current.isEmpty()) { // BP-10: members must not be close relatives beyond the limit
+            List<String> relatives = closeRelatives(g.getTenantId(), customerId, current);
+            if (relatives.size() > s.getMaxCloseRelatives()) {
+                throw new AfriException(c.displayName() + " is a close relative of " + String.join(", ", relatives) + " in this group; at most "
+                        + s.getMaxCloseRelatives() + " allowed", ResponseEnum.VALIDATION_ERROR);
+            }
+        }
         GroupMember m = new GroupMember();
         m.setTenantId(g.getTenantId());
         m.setGroupId(g.getId());
@@ -206,6 +217,40 @@ public class GroupService {
         m.setJoinedOn(LocalDate.now());
         m.setCreatedBy(ctx.userId());
         return memberRepository.save(m);
+    }
+
+    static final java.util.Set<String> CLOSE = java.util.Set.of("SPOUSE", "HUSBAND", "WIFE", "PARENT", "FATHER", "MOTHER", "CHILD", "SON", "DAUGHTER",
+            "SIBLING", "BROTHER", "SISTER", "MUME", "MKE", "BABA", "MAMA", "MTOTO", "KAKA", "DADA");
+
+    /** Members linked to the new one as close relatives, in either direction, through next-of-kin phone numbers. */
+    List<String> closeRelatives(UUID tenantId, UUID newCustomer, List<GroupMember> members) {
+        java.util.Map<String, GroupMember> byPhone = new java.util.HashMap<>();
+        for (GroupMember m : members) {
+            String p = digits(customerService.getContact(tenantId, m.getCustomerId()).phone());
+            if (p != null) byPhone.put(p, m);
+        }
+        String newPhone = digits(customerService.getContact(tenantId, newCustomer).phone());
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (Object[] k : entityManager.createQuery("select k.customer.id, k from CustomerContact k where k.customer.tenantId = :t and k.customer.id in :ids",
+                        Object[].class).setParameter("t", tenantId)
+                .setParameter("ids", java.util.stream.Stream.concat(members.stream().map(GroupMember::getCustomerId), java.util.stream.Stream.of(newCustomer)).toList())
+                .getResultList()) {
+            tz.com.microfinace.customer.entities.CustomerContact contact = (tz.com.microfinace.customer.entities.CustomerContact) k[1];
+            if (contact.getRelationship() == null || !CLOSE.contains(contact.getRelationship().trim().toUpperCase(java.util.Locale.ROOT))) continue;
+            String phone = digits(contact.getPhone());
+            if (phone == null) continue;
+            if (newCustomer.equals(k[0]) && byPhone.containsKey(phone)) out.add(byPhone.get(phone).getDisplayName()); // a member is the new one's relative
+            else if (!newCustomer.equals(k[0]) && phone.equals(newPhone)) { // the new one is a member's relative
+                members.stream().filter(m -> m.getCustomerId().equals(k[0])).findFirst().ifPresent(m -> out.add(m.getDisplayName()));
+            }
+        }
+        return new java.util.ArrayList<>(out);
+    }
+
+    private static String digits(String phone) {
+        if (phone == null) return null;
+        String d = phone.replaceAll("[^0-9]", "");
+        return d.length() < 9 ? null : d.substring(d.length() - 9); // the national number, whatever the prefix
     }
 
     @Transactional

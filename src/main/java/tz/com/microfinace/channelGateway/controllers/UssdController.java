@@ -26,6 +26,7 @@ import tz.com.microfinace.channelGateway.services.UssdService;
 @RequiredArgsConstructor
 public class UssdController {
     private final UssdService ussdService;
+    private final tz.com.microfinace.channelGateway.services.IvrService ivrService;
     private final ApiResponseUtil apiResponseUtil;
 
     public record MappingRequest(String serviceCode, String institution, String aggregatorKey) {
@@ -42,6 +43,15 @@ public class UssdController {
         } catch (afriUtils.responses.AfriException e) {
             return ResponseEntity.status(401).body("END Service unavailable.");
         }
+    }
+
+    @Operation(summary = "An IVR step (voice gateway callback)", description = "Form fields sessionId, callerNumber, destinationNumber (the IVR number, mapped like a "
+            + "short code), dtmfDigits; header X-Ussd-Key. Answers gateway XML: GetDigits with a prompt, or Say and end")
+    @Permission(name = "IVR Call", code = "IVR_CALL", exempted = true)
+    @PostMapping(value = "/api/public/ivr/v1/call", produces = MediaType.APPLICATION_XML_VALUE)
+    public ResponseEntity<String> ivr(@RequestParam String sessionId, @RequestParam String callerNumber, @RequestParam String destinationNumber,
+                                      @RequestParam(required = false) String dtmfDigits, @RequestHeader(value = "X-Ussd-Key", required = false) String key) {
+        return ResponseEntity.ok(ivrService.handle(new tz.com.microfinace.channelGateway.services.IvrService.Request(sessionId, callerNumber, destinationNumber, dtmfDigits), key));
     }
 
     @Operation(summary = "Map a USSD short code to an institution", description = "With the aggregator's key (stored as a hash)")

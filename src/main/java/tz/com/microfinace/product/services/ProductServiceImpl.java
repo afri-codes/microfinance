@@ -498,7 +498,8 @@ public class ProductServiceImpl implements ProductService, ProductCatalog {
         LoanTerms t = v.getLoanTerms();
         IslamicContractType type = v.getSharia().getContractType();
         if (t == null || type == null) return;
-        if (t.getInterestMethod() != InterestMethod.FLAT && t.getInterestMethod() != InterestMethod.BALLOON) {
+        boolean declining = type == IslamicContractType.MUSHARAKAH && t.getInterestMethod() == InterestMethod.DECLINING_EQUAL_INSTALMENT; // rent on the institution's shrinking share
+        if (t.getInterestMethod() != InterestMethod.FLAT && t.getInterestMethod() != InterestMethod.BALLOON && !declining) {
             errors.add(type + ": the profit is fixed at signing, so use FLAT (equal profit per instalment) or BALLOON, not " + t.getInterestMethod());
         }
         if (t.getMoratoriumDays() != null && t.getMoratoriumDays() > 0) errors.add(type + ": a moratorium cannot add profit for the time it lasts; set moratorium days to 0");
@@ -537,7 +538,7 @@ public class ProductServiceImpl implements ProductService, ProductCatalog {
         }
         required.removeAll(v.getGlMappings().keySet());
         if (islamic != null) { // BP-67: the Sharia board approves each version before it goes live
-            if (!islamic.supported()) blockers.add(islamic + " contracts are not supported yet (Murabaha and Qard Hasan are)");
+            if (!islamic.supported()) blockers.add("A Mudarabah is not a loan product: run it in the Mudarabah module (profit and loss sharing)");
             if (v.getSharia().getApprovalRef() == null) blockers.add("Sharia board approval reference is missing");
             if (v.getGlMappings().containsKey(GlRole.PENALTY_INCOME)) blockers.add("An Islamic product cannot map late charges to penalty income: they go to the charity fund");
         }

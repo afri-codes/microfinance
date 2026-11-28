@@ -58,6 +58,14 @@ public class RegulatoryReporting {
     static final BigDecimal LARGE_EXPOSURE_PCT = BigDecimal.valueOf(5), SINGLE_OBLIGOR_LIMIT_PCT = BigDecimal.valueOf(25);
 
     private final RegulatoryObligationRepository obligationRepository;
+    @org.springframework.beans.factory.annotation.Value("${regulatory.xbrl.namespace:http://regulator.example/xbrl/mfi}")
+    private String xbrlNamespace = "http://regulator.example/xbrl/mfi";
+    @org.springframework.beans.factory.annotation.Value("${regulatory.xbrl.prefix:mfi}")
+    private String xbrlPrefix = "mfi";
+    @org.springframework.beans.factory.annotation.Value("${regulatory.submission.url:}")
+    private String submissionUrl;
+    @org.springframework.beans.factory.annotation.Value("${regulatory.submission.api-key:}")
+    private String submissionKey;
     private final RegulatoryReturnRepository returnRepository;
     private final RegulatoryFileRepository fileRepository;
     private final InsiderRepository insiderRepository;
@@ -296,10 +304,13 @@ public class RegulatoryReporting {
     public ReturnView submit(UUID id, SubmitRequest r, AuthContext ctx) {
         RegulatoryReturn x = find(id, ctx);
         if (x.getStatus() != RegulatoryReturn.Status.APPROVED) throw new AfriException("Only an approved return is submitted; it is " + x.getStatus(), ResponseEnum.VALIDATION_ERROR);
-        if (r == null || r.format() == null || r.channel() == null || r.channel().isBlank() || r.reference() == null || r.reference().isBlank()) {
+        boolean viaApi = r != null && "API".equalsIgnoreCase(r.channel()) && (r.reference() == null || r.reference().isBlank());
+        if (r == null || r.format() == null || r.channel() == null || r.channel().isBlank() || (!viaApi && (r.reference() == null || r.reference().isBlank()))) {
             throw new AfriException("Give the format, the channel (PORTAL, API, EMAIL) and the regulator's acknowledgement reference", ResponseEnum.VALIDATION_ERROR);
         }
         Export file = render(x, r.format());
+        // API without a reference: the file is sent to the regulator's endpoint now and its acknowledgement is the reference
+        String reference = viaApi ? sendToRegulator(x, file) : r.reference().trim();
         RegulatoryFile f = new RegulatoryFile();
         f.setTenantId(x.getTenantId());
         f.setReturnId(x.getId());
@@ -321,12 +332,52 @@ public class RegulatoryReporting {
         x.setFileName(f.getFileName());
         x.setFileSha256(f.getSha256());
         x.setSubmissionChannel(r.channel().trim().toUpperCase(Locale.ROOT));
-        x.setSubmissionReference(r.reference().trim());
+        x.setSubmissionReference(reference);
         x.setSubmittedBy(ctx.userId());
         x.setSubmittedAt(LocalDateTime.now());
         log.info("Regulatory return {} {} v{} submitted by {} via {} ({}), file {} sha256 {}", x.getTemplateCode(), x.getPeriod(), x.getVersion(), ctx.userId(),
                 x.getSubmissionChannel(), x.getSubmissionReference(), f.getFileName(), f.getSha256());
         return view(returnRepository.save(x));
+    }
+
+    /**
+     * Sends a return to the regulator's submission API ({@code regulatory.submission.url}, bearer
+     * {@code regulatory.submission.api-key}) as multipart (file, template, period, version, licence); the answer's
+     * "reference" (or "acknowledgement") is the acknowledgement kept with the return.
+     */
+    String sendToRegulator(RegulatoryReturn x, Export file) {
+        if (submissionUrl == null || submissionUrl.isBlank()) {
+            throw new AfriException("No regulator API is configured (regulatory.submission.url): upload on the portal and record its reference", ResponseEnum.VALIDATION_ERROR);
+        }
+        try {
+            String boundary = "mf" + java.util.UUID.randomUUID().toString().replace("-", "");
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            TenantResponse t = tenantService.getTenant(x.getTenantId());
+            for (String[] field : new String[][]{{"template", x.getTemplateCode()}, {"period", x.getPeriod()}, {"version", String.valueOf(x.getVersion())},
+                    {"licence", t.getLicenceNo() == null ? "" : t.getLicenceNo()}}) {
+                body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field[0] + "\"\r\n\r\n" + field[1] + "\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+            body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + file.fileName() + "\"\r\nContent-Type: "
+                    + file.contentType() + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            body.write(file.content());
+            body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            java.net.http.HttpRequest.Builder req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(submissionUrl)).timeout(java.time.Duration.ofSeconds(60))
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary).POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()));
+            if (submissionKey != null && !submissionKey.isBlank()) req.header("Authorization", "Bearer " + submissionKey);
+            java.net.http.HttpResponse<String> resp = java.net.http.HttpClient.newHttpClient().send(req.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 300) throw new AfriException("The regulator's API refused the return: HTTP " + resp.statusCode() + " " + resp.body(), ResponseEnum.VALIDATION_ERROR);
+            Map<?, ?> ack = JSON.readValue(resp.body(), Map.class);
+            Object ref = ack.get("reference") != null ? ack.get("reference") : ack.get("acknowledgement");
+            if (ref == null) throw new AfriException("The regulator's API gave no reference: " + resp.body(), ResponseEnum.VALIDATION_ERROR);
+            return String.valueOf(ref);
+        } catch (AfriException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AfriException("Submission interrupted", ResponseEnum.VALIDATION_ERROR);
+        } catch (Exception e) {
+            throw new AfriException("The regulator's API could not be reached: " + e.getMessage(), ResponseEnum.VALIDATION_ERROR);
+        }
     }
 
     /** The archived file exactly as submitted. */
@@ -622,6 +673,9 @@ public class RegulatoryReporting {
             case XML -> new Export(base + ".xml", "application/xml", xml(x, t, data).getBytes(StandardCharsets.UTF_8));
             case CSV -> new Export(base + ".csv", "text/csv", csv(x, data).getBytes(StandardCharsets.UTF_8));
             case PDF -> new Export(base + ".pdf", "application/pdf", pdf(x, t, data));
+            case XLSX -> new Export(base + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", RegulatoryFormats.excel(x, t, data));
+            case XBRL -> new Export(base + ".xbrl", "application/xml", RegulatoryFormats.xbrl(x, t, data, xbrlNamespace, xbrlPrefix,
+                    tenantService.getSettings(x.getTenantId()).getBaseCurrency()).getBytes(StandardCharsets.UTF_8));
         };
     }
 

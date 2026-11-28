@@ -310,12 +310,18 @@ class ProductServiceImplTest {
     }
 
     @Test
-    void ijaraAndProfitSharingContractsCannotBePublishedYet() {
+    void ijaraIsPublishedOnTheLendingEngineButMudarabahIsNotALoanProduct() {
         VersionRequest ijara = murabaha();
         ijara.getSharia().setContractType(IslamicContractType.IJARA);
         UUID id = service.createProduct(new ProductRequest("IJ", "Ijara", null, ProductCategory.ASSET_FINANCING, ijara), maker).getId();
         service.simulate(id, 1, null, maker);
-        assertThatThrownBy(() -> service.submit(id, 1, maker)).hasMessageContaining("IJARA contracts are not supported yet");
+        org.assertj.core.api.Assertions.assertThatCode(() -> service.submit(id, 1, maker)).doesNotThrowAnyException();
+
+        VersionRequest mudarabah = murabaha();
+        mudarabah.getSharia().setContractType(IslamicContractType.MUDARABAH);
+        UUID md = service.createProduct(new ProductRequest("MD", "Mudarabah", null, ProductCategory.ASSET_FINANCING, mudarabah), maker).getId();
+        service.simulate(md, 1, null, maker);
+        assertThatThrownBy(() -> service.submit(md, 1, maker)).hasMessageContaining("Mudarabah is not a loan product");
     }
 
     /** Cost 2,000,000 over 12 months at a 15% flat profit rate: a fixed profit of 300,000. */

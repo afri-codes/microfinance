@@ -51,4 +51,10 @@ public class GroupSettings extends BaseEntity<UUID> {
     /** Next cycle: how much more a member may borrow after a clean cycle. */
     @Column(name = "next_cycle_increase_percent", nullable = false)
     private int nextCycleIncreasePercent = 25;
+    /**
+     * BP-10 rule: how many members of one group may be close relatives of a new member (spouse, parent, child, sibling,
+     * found through the members' next-of-kin phone numbers); no limit until the institution sets one.
+     */
+    @Column(name = "max_close_relatives")
+    private Integer maxCloseRelatives;
 }

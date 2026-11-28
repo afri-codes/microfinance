@@ -63,6 +63,7 @@ class DelinquencyServiceTest {
         when(settingsRepository.findByTenantId(tenantId)).thenReturn(Optional.of(settings));
         store(caseRepository, cases);
         store(actionRepository, actions);
+        when(actionRepository.findByCaseIdOrderByAt(any())).thenAnswer(inv -> actions.values().stream().filter(a -> a.getCaseId().equals(inv.getArgument(0))).toList());
         store(promiseRepository, promises);
         store(offsetRepository, offsets);
         when(caseRepository.findById(any())).thenAnswer(inv -> Optional.ofNullable(cases.get(inv.getArgument(0))));
@@ -168,9 +169,9 @@ class DelinquencyServiceTest {
 
         UUID account = UUID.randomUUID();
         when(savings.customerOf(tenantId, account)).thenReturn(customerId);
-        assertThatThrownBy(() -> service.requestOffset(id, new DelinquencyService.OffsetRequest(account, new BigDecimal("200000"), "lien"), collector))
+        assertThatThrownBy(() -> service.requestOffset(id, new DelinquencyService.OffsetRequest(account, new BigDecimal("200000"), "lien", null), collector))
                 .hasMessageContaining("at most the arrears");
-        SavingsOffset o = service.requestOffset(id, new DelinquencyService.OffsetRequest(account, new BigDecimal("100000"), "Compulsory savings per contract clause 9"), collector);
+        SavingsOffset o = service.requestOffset(id, new DelinquencyService.OffsetRequest(account, new BigDecimal("100000"), "Compulsory savings per contract clause 9", null), collector);
         assertThatThrownBy(() -> service.decideOffset(o.getId(), true, null, collector)).hasMessage("You cannot approve a change you made");
         UUID savingsTx = UUID.randomUUID();
         when(savings.offsetForLoan(tenantId, account, new BigDecimal("100000"), "LN-1", "OFFSET-" + o.getId(), manager.userId())).thenReturn(savingsTx);
@@ -183,6 +184,17 @@ class DelinquencyServiceTest {
         assertThat(o.getStatus()).isEqualTo(SavingsOffset.Status.POSTED);
         assertThat(o.getSavingsTransactionId()).isEqualTo(savingsTx);
         assertThat(o.getLoanTransactionId()).isEqualTo(repaid.getId());
+
+        // BP-28 step 5: the guarantor's own savings, within what they guaranteed
+        UUID guarantor = UUID.randomUUID(), guarantorAccount = UUID.randomUUID();
+        when(savings.customerOf(tenantId, guarantorAccount)).thenReturn(guarantor);
+        when(loans.guarantorLiabilities(tenantId, loanId)).thenReturn(Map.of(guarantor, new BigDecimal("50000")));
+        assertThatThrownBy(() -> service.requestOffset(id, new DelinquencyService.OffsetRequest(account, new BigDecimal("10000"), "x", guarantor), collector))
+                .hasMessageContaining("not the guarantor's");
+        assertThatThrownBy(() -> service.requestOffset(id, new DelinquencyService.OffsetRequest(guarantorAccount, new BigDecimal("60000"), "x", guarantor), collector))
+                .hasMessageContaining("liability is 50,000");
+        SavingsOffset fromGuarantor = service.requestOffset(id, new DelinquencyService.OffsetRequest(guarantorAccount, new BigDecimal("50000"), "Guarantee invoked", guarantor), collector);
+        assertThat(fromGuarantor.getGuarantorCustomerId()).isEqualTo(guarantor);
     }
 
     @SuppressWarnings("unchecked")

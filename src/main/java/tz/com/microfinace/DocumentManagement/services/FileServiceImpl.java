@@ -45,6 +45,8 @@ public class FileServiceImpl implements FileService {
 
     private final UploadRepository uploadRepository;
     private final DocumentTypeFolderConfig documentTypeFolderConfig;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private VirusScanner virusScanner;
     @Value("${file.upload-dir}")
     private String uploadDir;
 
@@ -88,6 +90,7 @@ public class FileServiceImpl implements FileService {
             log.warn("Rejected upload of type {} ({} bytes)", contentType, data.length);
             throw new AfriException("Only PDF, PNG, JPEG and plain text files are accepted", ResponseEnum.VALIDATION_ERROR);
         }
+        if (virusScanner != null) virusScanner.check(data); // BP-42
         String folder = getFolder(documentType);
         checkOrCreateFolder(folder);
         String savedFileName = Utils.generateUniqueFileName(extension);

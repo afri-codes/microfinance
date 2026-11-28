@@ -95,6 +95,9 @@ public interface LoanPortfolio {
     /** For collections (BP-28 step 5): the guarantors who accepted. */
     List<GuarantorContact> guarantors(UUID tenantId, UUID loanId);
 
+    /** Accepted guarantors who are customers: customer id to the amount each guaranteed (BP-28 step 5). */
+    java.util.Map<UUID, BigDecimal> guarantorLiabilities(UUID tenantId, UUID loanId);
+
     /**
      * A group member's loan taken through the group (BP-32): what is due by a date (arrears included), what is
      * overdue, and the member's record (instalments due so far and how many were paid by their due date).

@@ -25,6 +25,9 @@ public class SavingsOffset extends BaseEntity<UUID> {
     private UUID tenantId;
     @Column(name = "savings_account_id", nullable = false)
     private UUID savingsAccountId;
+    /** Set when the savings are a guarantor's, invoked for the borrower's arrears (BP-28 step 5); the borrower's own otherwise. */
+    @Column(name = "guarantor_customer_id")
+    private UUID guarantorCustomerId;
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;
     @Column(nullable = false, length = 500)

@@ -101,8 +101,9 @@ public class IslamicFinance implements IslamicFinanceGate, SubledgerSource {
                 .orElseThrow(() -> new AfriException("Loan application not found", ResponseEnum.NOT_FOUND));
         if (!OPEN_APPLICATION.contains(String.valueOf(app[5]))) throw new AfriException("The application is " + app[5], ResponseEnum.VALIDATION_ERROR);
         VersionResponse v = productCatalog.getVersion(tenantId, (UUID) app[6]);
-        if (LoanBook.islamic(v) != IslamicContractType.MURABAHA) {
-            throw new AfriException("Product " + v.getProductCode() + " is not a Murabaha product", ResponseEnum.VALIDATION_ERROR);
+        IslamicContractType type = LoanBook.islamic(v);
+        if (type == null || !type.assetBased()) {
+            throw new AfriException("Product " + v.getProductCode() + " is not an asset-based Islamic product (Murabaha, Ijara, Musharakah)", ResponseEnum.VALIDATION_ERROR);
         }
         contractRepository.findFirstByTenantIdAndApplicationIdAndStatusNot(tenantId, r.applicationId(), MurabahaContract.Status.CANCELLED).ifPresent(c -> {
             throw new AfriException("Application already has Murabaha contract " + c.getContractNo(), ResponseEnum.VALIDATION_ERROR);
@@ -118,6 +119,7 @@ public class IslamicFinance implements IslamicFinanceGate, SubledgerSource {
         MurabahaContract c = new MurabahaContract();
         c.setTenantId(tenantId);
         c.setContractNo(DocumentNumbers.next("MC", no -> contractRepository.existsByTenantIdAndContractNo(tenantId, no)));
+        c.setContractType(type);
         c.setApplicationId(r.applicationId());
         c.setApplicationNo((String) app[7]);
         c.setCustomerId((UUID) app[0]);
@@ -243,6 +245,12 @@ public class IslamicFinance implements IslamicFinanceGate, SubledgerSource {
         contractRepository.findFirstByTenantIdAndLoanId(e.tenantId(), e.id()).filter(c -> c.getStatus() == MurabahaContract.Status.SOLD).ifPresent(c -> {
             c.setStatus(MurabahaContract.Status.CLOSED);
             c.setClosedOn(LocalDate.now());
+            // Ijara and Musharakah: once every rental and unit is paid, the asset (or the institution's remaining share) passes
+            // to the customer; cancelled or written off, it stays with the institution
+            if (c.getContractType() != null && c.getContractType() != IslamicContractType.MURABAHA && e.type() == LoanEvent.Type.LOAN_FULLY_PAID) {
+                c.setOwnershipTransferredOn(LocalDate.now());
+                log.info("OWNERSHIP_TRANSFERRED {} contract {} to the customer", c.getContractType(), c.getContractNo());
+            }
             contractRepository.save(c);
         });
     }
