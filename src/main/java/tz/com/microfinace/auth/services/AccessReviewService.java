@@ -4,6 +4,7 @@ import afriUtils.enums.ResponseEnum;
 import afriUtils.responses.AfriException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -128,8 +129,15 @@ public class AccessReviewService {
         return get(review.getId(), ctx);
     }
 
-    /** Daily: users still unreviewed after the deadline are locked (their access was not recertified). */
+    /** Scheduled run of {@link #lockUnreviewed()} on one pod at a time (ShedLock cannot lock a method that returns a value). */
     @Scheduled(cron = "${auth.access-review-cron:0 45 0 * * *}")
+    @SchedulerLock(name = "unreviewedAccess", lockAtMostFor = "PT10M")
+    @Transactional
+    public void scheduledLockUnreviewed() {
+        lockUnreviewed();
+    }
+
+    /** Daily: users still unreviewed after the deadline are locked (their access was not recertified). */
     @Transactional
     public int lockUnreviewed() {
         int n = 0;

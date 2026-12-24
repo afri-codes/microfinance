@@ -120,8 +120,14 @@ public class PrivilegedAccess {
         return grantRepository.findTop200ByTenantIdAndBreakGlassTrueAndReviewedByIsNullOrderByCreatedAt(ctx.tenantId());
     }
 
+    /** Scheduled run of {@link #expire()} on one pod at a time (ShedLock cannot lock a method that returns a value). */
     @Scheduled(fixedDelayString = "${security.privileged-access.expiry-ms:60000}")
     @SchedulerLock(name = "privilegedAccessExpiry", lockAtMostFor = "PT5M")
+    @Transactional
+    public void scheduledExpire() {
+        expire();
+    }
+
     @Transactional
     public int expire() {
         List<PrivilegedAccessGrant> due = grantRepository.findByStatusAndEndsAtBefore(PrivilegedAccessGrant.Status.ACTIVE, LocalDateTime.now());

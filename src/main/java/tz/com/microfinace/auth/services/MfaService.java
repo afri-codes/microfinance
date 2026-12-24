@@ -4,6 +4,7 @@ import afriUtils.enums.ResponseEnum;
 import afriUtils.responses.AfriException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -219,6 +220,7 @@ public class MfaService {
     }
 
     @Scheduled(cron = "${security.mfa.cleanup-cron:0 17 * * * *}")
+    @SchedulerLock(name = "mfaCleanup", lockAtMostFor = "PT5M")
     @Transactional
     public void deleteExpired() {
         challengeRepository.deleteExpired(LocalDateTime.now().minusHours(1));

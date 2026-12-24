@@ -6,6 +6,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,6 +39,7 @@ public class BureauReporting {
     private EntityManager entityManager;
 
     @Scheduled(cron = "${integration.bureau.submission-cron:0 0 5 2 * *}")
+    @SchedulerLock(name = "bureauSubmission", lockAtMostFor = "PT2H")
     public void monthly() {
         if (!bureau.configured()) return;
         String period = YearMonth.now().minusMonths(1).toString();

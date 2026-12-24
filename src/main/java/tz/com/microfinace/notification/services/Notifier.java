@@ -1,5 +1,6 @@
 package tz.com.microfinace.notification.services;
 
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import tz.com.microfinace.privacy.services.ConsentLedger;
 import tz.com.microfinace.privacy.services.ConsentService;
 
@@ -167,8 +168,15 @@ public class Notifier {
         }
     }
 
-    /** Every five minutes: messages held for quiet hours whose time has come. */
+    /** Scheduled run of {@link #sendDeferred()} on one pod at a time (ShedLock cannot lock a method that returns a value). */
     @org.springframework.scheduling.annotation.Scheduled(cron = "${notification.deferred-cron:0 */5 * * * *}")
+    @SchedulerLock(name = "deferredMessages", lockAtMostFor = "PT4M")
+    @Transactional
+    public void scheduledSendDeferred() {
+        sendDeferred();
+    }
+
+    /** Every five minutes: messages held for quiet hours whose time has come. */
     @Transactional
     public int sendDeferred() {
         int n = 0;

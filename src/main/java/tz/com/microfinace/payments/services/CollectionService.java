@@ -4,6 +4,7 @@ import afriUtils.enums.ResponseEnum;
 import afriUtils.responses.AfriException;
 import feign.FeignException;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -280,12 +281,18 @@ public class CollectionService {
 
     // ---------------------------------------------------------------- unresolved suspense (BP-35 step 5)
 
+    /** Scheduled run of {@link #refundStale()} on one pod at a time (ShedLock cannot lock a method that returns a value). */
+    @org.springframework.scheduling.annotation.Scheduled(cron = "${payment.service.suspense.refund-cron:0 0 7 * * *}")
+    @SchedulerLock(name = "suspenseRefunds", lockAtMostFor = "PT30M")
+    public void scheduledRefundStale() {
+        refundStale();
+    }
+
     /**
      * Daily: a payment left in suspense longer than {@code payment.service.suspense.refund-after-days} is refunded to the
      * phone that paid it, by mobile-money payout; suspense is cleared only when the refund is paid. Without payouts the
      * items are listed in the log for a person to refund by hand.
      */
-    @org.springframework.scheduling.annotation.Scheduled(cron = "${payment.service.suspense.refund-cron:0 0 7 * * *}")
     public int refundStale() {
         LocalDateTime before = LocalDateTime.now().minusDays(refundAfterDays);
         int n = 0;

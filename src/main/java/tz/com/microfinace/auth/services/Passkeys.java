@@ -14,6 +14,7 @@ import com.webauthn4j.data.client.Origin;
 import com.webauthn4j.data.client.challenge.DefaultChallenge;
 import com.webauthn4j.server.ServerProperty;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -196,6 +197,7 @@ public class Passkeys {
     }
 
     @Scheduled(cron = "${security.passkey.cleanup-cron:0 41 * * * *}")
+    @SchedulerLock(name = "passkeyCleanup", lockAtMostFor = "PT5M")
     @Transactional
     public void deleteExpired() {
         challengeRepository.deleteExpired(LocalDateTime.now().minusMinutes(10));

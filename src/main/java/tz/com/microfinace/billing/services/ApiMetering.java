@@ -95,6 +95,7 @@ public class ApiMetering implements WebMvcConfigurer {
         return n == null ? 0 : n.get();
     }
 
+    /** Not locked on purpose: each pod flushes the calls it counted itself, so every pod must run it. */
     @Scheduled(fixedDelayString = "${billing.api-metering.flush-ms:60000}")
     public void flush() {
         LocalDate today = LocalDate.now();

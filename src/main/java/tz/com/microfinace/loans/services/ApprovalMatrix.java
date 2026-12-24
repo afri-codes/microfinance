@@ -6,6 +6,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -99,8 +100,15 @@ public class ApprovalMatrix {
         a.setEscalatedAt(null);
     }
 
-    /** Every 15 minutes: recommendations past their time are escalated once. */
+    /** Scheduled run of {@link #escalateOverdue()} on one pod at a time (ShedLock cannot lock a method that returns a value). */
     @Scheduled(cron = "${loans.approval-sla-cron:0 */15 * * * *}")
+    @SchedulerLock(name = "approvalSlaEscalation", lockAtMostFor = "PT5M")
+    @Transactional
+    public void scheduledEscalateOverdue() {
+        escalateOverdue();
+    }
+
+    /** Every 15 minutes: recommendations past their time are escalated once. */
     @Transactional
     public int escalateOverdue() {
         int n = 0;

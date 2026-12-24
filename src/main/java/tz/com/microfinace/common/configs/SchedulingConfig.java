@@ -12,7 +12,10 @@ import javax.sql.DataSource;
 
 @Configuration
 @EnableScheduling
-@EnableSchedulerLock(defaultLockAtMostFor = "PT10M")
+// Every scheduled job runs on one pod only: each @Scheduled method carries @SchedulerLock (except per-pod buffers such
+// as ApiMetering). The lock is held at least 20 s, so a pod whose cron fires a little later than another's finds it
+// taken instead of running a job that has just finished; the shortest job interval is 30 s.
+@EnableSchedulerLock(defaultLockAtMostFor = "PT10M", defaultLockAtLeastFor = "PT20S")
 public class SchedulingConfig {
 
     @Bean

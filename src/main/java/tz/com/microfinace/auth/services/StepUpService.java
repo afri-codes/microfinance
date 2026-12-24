@@ -8,6 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -97,6 +98,7 @@ public class StepUpService implements WebMvcConfigurer {
     }
 
     @Scheduled(cron = "${security.step-up.cleanup-cron:0 23 * * * *}")
+    @SchedulerLock(name = "stepUpCleanup", lockAtMostFor = "PT5M")
     @Transactional
     public void deleteExpired() {
         grantRepository.findAll().stream().filter(g -> g.getExpiresAt().isBefore(LocalDateTime.now().minusHours(1))).forEach(grantRepository::delete);

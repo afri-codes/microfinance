@@ -6,6 +6,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -67,6 +68,7 @@ public class SuspenseAgeing {
 
     /** Daily review: overdue suspense is escalated. */
     @Scheduled(cron = "${accounting.suspense-review-cron:0 45 6 * * *}")
+    @SchedulerLock(name = "suspenseReview", lockAtMostFor = "PT10M")
     @Transactional(readOnly = true)
     public void review() {
         for (UUID tenantId : entityManager.createQuery("select t.id from Tenant t where t.status = tz.com.microfinace.tenant.entities.TenantStatus.ACTIVE", UUID.class).getResultList()) {

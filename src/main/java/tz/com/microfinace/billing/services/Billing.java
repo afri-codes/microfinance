@@ -6,6 +6,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -236,6 +237,7 @@ public class Billing implements PlanAllowance {
 
     /** On the 1st: last month's usage for every active institution, and its invoice when it is subscribed. */
     @Scheduled(cron = "${billing.invoice-cron:0 0 4 1 * *}")
+    @SchedulerLock(name = "subscriptionInvoices", lockAtMostFor = "PT1H")
     public void monthly() {
         String period = YearMonth.now().minusMonths(1).toString();
         for (UUID tenantId : activeTenants()) {
@@ -386,8 +388,15 @@ public class Billing implements PlanAllowance {
 
     // ---------------------------------------------------------------- usage warnings (BP-02 step 2)
 
-    /** Daily: each limit an institution has reached 80% or 100% of this month is told once to its billing contact. */
+    /** Scheduled run of {@link #warnUsage()} on one pod at a time (ShedLock cannot lock a method that returns a value). */
     @Scheduled(cron = "${billing.usage-warning-cron:0 15 6 * * *}")
+    @SchedulerLock(name = "usageWarnings", lockAtMostFor = "PT30M")
+    @Transactional
+    public void scheduledWarnUsage() {
+        warnUsage();
+    }
+
+    /** Daily: each limit an institution has reached 80% or 100% of this month is told once to its billing contact. */
     @Transactional
     public int warnUsage() {
         int sent = 0;
@@ -458,6 +467,7 @@ public class Billing implements PlanAllowance {
 
     /** On the 1st, after invoicing: downgrades that are due, if usage still fits. */
     @Scheduled(cron = "${billing.plan-change-cron:0 30 4 1 * *}")
+    @SchedulerLock(name = "planChanges", lockAtMostFor = "PT30M")
     @Transactional
     public void applyPendingPlans() {
         for (TenantBilling b : billingRepository.findAll()) {

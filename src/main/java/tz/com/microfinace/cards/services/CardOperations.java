@@ -4,6 +4,7 @@ import afriUtils.enums.ResponseEnum;
 import afriUtils.responses.AfriException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -103,8 +104,15 @@ public class CardOperations implements SubledgerSource {
         }
     }
 
-    /** Daily: annual fees for card years that began, and unpaid fees tried again. */
+    /** Scheduled run of {@link #dailyFees()} on one pod at a time (ShedLock cannot lock a method that returns a value). */
     @Scheduled(cron = "${cards.fee-cron:0 20 5 * * *}")
+    @SchedulerLock(name = "cardFees", lockAtMostFor = "PT30M")
+    @Transactional
+    public void scheduledDailyFees() {
+        dailyFees();
+    }
+
+    /** Daily: annual fees for card years that began, and unpaid fees tried again. */
     @Transactional
     public int dailyFees() {
         int n = 0;

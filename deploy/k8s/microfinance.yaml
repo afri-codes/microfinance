@@ -6,6 +6,7 @@ metadata:
   name: microfinance-config
 data:
   PROFILE: prod
+  APP_TIME_ZONE: Africa/Dar_es_Salaam   # cron schedules and business dates; the container itself runs in UTC
   DB_URL: jdbc:postgresql://postgres:5432/microfinance
   DB_USERNAME: mf_app          # owner of the schema, NOT a superuser: superusers bypass row-level security
   RLS_ENABLED: "true"
